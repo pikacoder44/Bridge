@@ -1,0 +1,57 @@
+# Optional TURN relay, for devices whose networks block direct connections.
+#   docker compose --env-file .env up -d
+# Before exposing it to the internet, read docs/SECURITY.md: a public relay must refuse to
+# reach private networks.
+services:
+  coturn:
+    image: coturn/coturn:4.13.1
+    network_mode: host
+    restart: unless-stopped
+    volumes:
+      - ${BRIDGE_TURN_CERT:-/dev/null}:/certs/cert.pem:ro
+      - ${BRIDGE_TURN_KEY:-/dev/null}:/certs/key.pem:ro
+    command:
+      # No config file. Not "-n": the image's entrypoint passes each argument through `echo`,
+      # which swallows it.
+      - -c
+      - /dev/null
+      - --log-file=stdout
+      - --realm=bridge
+      - --listening-port=3478
+      - --min-port=49160
+      - --max-port=49259
+      # TURN over TLS (turns:) is off unless .env sets BRIDGE_TURN_TLS. See deploy/README.md.
+      - ${BRIDGE_TURN_TLS:---no-tls}
+      - --cert=/certs/cert.pem
+      - --pkey=/certs/key.pem
+      - --no-dtls
+      - --no-cli
+      - --use-auth-secret
+      - --static-auth-secret=${BRIDGE_TURN_SECRET:?set BRIDGE_TURN_SECRET in .env}
+      # A relay must not be a door into private networks. To test on a LAN, set
+      # BRIDGE_TURN_ALLOW_IP to this machine's own address (allowed beats denied).
+      - --allowed-peer-ip=${BRIDGE_TURN_ALLOW_IP:-192.0.2.1}
+      - --no-multicast-peers
+      - --denied-peer-ip=0.0.0.0-0.255.255.255
+      - --denied-peer-ip=10.0.0.0-10.255.255.255
+      - --denied-peer-ip=100.64.0.0-100.127.255.255
+      - --denied-peer-ip=127.0.0.0-127.255.255.255
+      - --denied-peer-ip=169.254.0.0-169.254.255.255
+      - --denied-peer-ip=172.16.0.0-172.31.255.255
+      - --denied-peer-ip=192.168.0.0-192.168.255.255
+      - --denied-peer-ip=::1
+      - --denied-peer-ip=fc00::-fdff:ffff:ffff:ffff:ffff:ffff:ffff:ffff
+      - --denied-peer-ip=fe80::-febf:ffff:ffff:ffff:ffff:ffff:ffff:ffff
+      # IPv6 forms that smuggle an IPv4 address past the ranges above.
+      - --denied-peer-ip=::ffff:0.0.0.0-::ffff:255.255.255.255
+      - --denied-peer-ip=64:ff9b::-64:ff9b::ffff:ffff
+      - --denied-peer-ip=2002::-2002:ffff:ffff:ffff:ffff:ffff:ffff:ffff
+      # Local-use NAT64, IPv4-translated and Teredo carry IPv4 too; 198.18/15 is for test networks.
+      - --denied-peer-ip=64:ff9b:1::-64:ff9b:1:ffff:ffff:ffff:ffff:ffff
+      - --denied-peer-ip=::ffff:0:0:0-::ffff:0:ffff:ffff
+      - --denied-peer-ip=2001::-2001:0:ffff:ffff:ffff:ffff:ffff:ffff
+      - --denied-peer-ip=198.18.0.0-198.19.255.255
+      # Browsers only ever ask for UDP peers. Without this, anyone can open TCP connections from here.
+      - --no-tcp-relay
+      - --user-quota=12
+      - --total-quota=300

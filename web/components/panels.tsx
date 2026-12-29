@@ -1,0 +1,178 @@
+"use client";
+
+import { CircleHelpIcon, HistoryIcon, SettingsIcon } from "lucide-react";
+import { useState } from "react";
+import { Button } from "@/components/ui/button";
+import { Dialog } from "@/components/ui/dialog";
+import type { Bridge, Diagnostics, HistoryEntry, Snapshot } from "@/lib/types";
+import { formatBytes } from "./format";
+import { NameField } from "./name-field";
+
+const icon = (label: string, Icon: typeof HistoryIcon) => (
+  <Button variant="ghost" size="icon" aria-label={label}>
+    <Icon aria-hidden className="size-5" />
+  </Button>
+);
+
+export function Panels({ snapshot, bridge }: { snapshot: Snapshot; bridge: Bridge }) {
+  return (
+    <div className="-mr-3 flex">
+      <History
+        // A stored entry has only the shared name; this page's transfers say which device it was.
+        history={snapshot.history.map((entry) => {
+          const peerId = snapshot.transfers.find((t) => t.id === entry.id)?.peerId;
+          const device = snapshot.devices.find((d) => d.id === peerId)?.name ?? entry.device;
+          return { ...entry, device };
+        })}
+        onClear={bridge.clearHistory.bind(bridge)}
+      />
+      <Settings name={snapshot.self.name} bridge={bridge} />
+      <Help bridge={bridge} names={snapshot.devices.map((d) => d.name)} />
+    </div>
+  );
+}
+
+const OUTCOME: Record<HistoryEntry["outcome"], string> = {
+  done: "Completed",
+  declined: "Declined",
+  cancelled: "Cancelled",
+  failed: "Failed",
+};
+
+function History({ history, onClear }: { history: HistoryEntry[]; onClear: () => void }) {
+  return (
+    <Dialog title="History" trigger={icon("History", HistoryIcon)}>
+      {history.length === 0 ? (
+        <p className="text-muted-foreground">Nothing sent or received yet.</p>
+      ) : (
+        <>
+          <ul className="divide-y border-y">
+            {history
+              .toSorted((a, b) => b.at - a.at)
+              .map((entry) => (
+                <li key={`${entry.id} ${entry.at}`} className="py-2">
+                  <p className="font-medium wrap-anywhere">{entry.name}</p>
+                  <p className="text-sm text-muted-foreground">
+                    {`${OUTCOME[entry.outcome]}, ${formatBytes(entry.size)}, ${entry.direction === "send" ? "to" : "from"} ${entry.device}, ${new Date(
+                      entry.at,
+                    ).toLocaleString([], { dateStyle: "medium", timeStyle: "short" })}`}
+                  </p>
+                </li>
+              ))}
+          </ul>
+          <Button variant="outline" className="self-start" onClick={onClear}>
+            Clear history
+          </Button>
+        </>
+      )}
+    </Dialog>
+  );
+}
+
+function Settings({ name, bridge }: { name: string; bridge: Bridge }) {
+  const [result, setResult] = useState("");
+  function clear() {
+    const moving = bridge.busy
+      ? "Files are still moving. Clearing now makes files being received fail.\n\n"
+      : "";
+    const question =
+      "Delete the history and partly received files kept in this browser? Files you saved, Save again and your device name stay.";
+    if (!confirm(moving + question)) return;
+    bridge
+      .clearStoredData()
+      .then(() => {
+        bridge.clearHistory();
+        setResult("Stored data cleared.");
+      })
+      .catch(() => setResult("Could not clear the data. Close other Bridge tabs and try again."));
+  }
+  return (
+    <Dialog title="Settings" trigger={icon("Settings", SettingsIcon)} onOpen={() => setResult("")}>
+      <NameField name={name} onRename={(next) => bridge.rename(next)} />
+      <p className="text-muted-foreground">
+        Bridge keeps your device name, history and unfinished files in this browser. Clearing
+        removes the history and unfinished files. Your device name, files you saved and the Save
+        again buttons stay.
+      </p>
+      <Button variant="destructive" className="self-start" onClick={clear}>
+        Clear stored data
+      </Button>
+      <p role="status">{result}</p>
+    </Dialog>
+  );
+}
+
+function Help({ bridge, names }: { bridge: Bridge; names: string[] }) {
+  const [report, setReport] = useState<Diagnostics | "failed">();
+  const check = () => {
+    setReport(undefined);
+    bridge.diagnostics().then(setReport, () => setReport("failed"));
+  };
+  return (
+    <Dialog title="Help" trigger={icon("Help", CircleHelpIcon)} onOpen={check}>
+      <h3 className="font-semibold">Where your files go</h3>
+      <p>
+        Files and texts are encrypted and go from one device to the other. When a network blocks
+        that route, they pass through a relay if one is set up. The relay cannot read them. The
+        Bridge server only introduces the devices and never receives file contents or file names.
+      </p>
+      <p>
+        The Bridge server, the relay and the devices you pair with can see IP addresses. Paired
+        devices also see your device name, and so does the server.
+      </p>
+      <h3 className="font-semibold">On iPhone and iPad</h3>
+      <p>
+        Keep Bridge open and on screen while files move. iOS pauses pages in the background, and a
+        locked screen stops the transfer. Received files go to Downloads in the Files app.
+      </p>
+      <h3 className="font-semibold">If devices will not connect</h3>
+      <p>
+        Put both on the same Wi-Fi, turn off VPNs, and avoid guest networks. Then press Reconnect,
+        or leave and pair again.
+      </p>
+      <details>
+        <summary className="flex min-h-11 cursor-pointer items-center rounded-sm underline underline-offset-4">
+          Technical details
+        </summary>
+        {report === undefined && <p>Checking.</p>}
+        {report === "failed" && <p>The details could not be read. Close and open Help again.</p>}
+        {typeof report === "object" && <Details report={report} names={names} />}
+      </details>
+    </Dialog>
+  );
+}
+
+function Details({ report, names }: { report: Diagnostics; names: string[] }) {
+  const yes = (value: boolean) => (value ? "Yes" : "No");
+  const rows: [string, string][] = [
+    ["Secure page (HTTPS or localhost)", yes(report.secureContext)],
+    ["Bridge server", report.server],
+    ["Relay configured", yes(report.relayConfigured)],
+    ["Address helper (STUN) configured", yes(report.stunConfigured)],
+    ["Browser storage", report.storage],
+    ["Can save large files to disk", yes(report.saveToDisk)],
+    // Same order as the device list.
+    ...report.devices.map((d, i): [string, string] => [
+      names[i] ?? d.name,
+      [
+        d.link,
+        d.connectionState,
+        d.localCandidate && `local ${d.localCandidate}`,
+        d.remoteCandidate && `remote ${d.remoteCandidate}`,
+        d.roundTripMs !== undefined && `${Math.round(d.roundTripMs)} ms`,
+      ]
+        .filter(Boolean)
+        .join(", "),
+    ]),
+  ];
+  return (
+    <dl className="divide-y text-sm">
+      {rows.map(([term, value], index) => (
+        <div key={index} className="flex flex-wrap justify-between gap-x-4 py-2">
+          <dt className="text-muted-foreground">{term}</dt>
+          <dd className="break-all">{value}</dd>
+        </div>
+      ))}
+    </dl>
+  );
+}

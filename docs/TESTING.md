@@ -1,0 +1,105 @@
+# Development
+
+## Commands
+
+| Command | Does |
+| --- | --- |
+| `pnpm dev` | Both servers, at http://localhost:3000 |
+| `pnpm dev:lan` | The same, reachable from your network. Prints the addresses |
+| `pnpm check` | Format, lint, types and unit tests for both halves |
+| `pnpm check:web`, `pnpm check:server` | One half; safe to run at the same time |
+| `pnpm build`, then `pnpm start` | Production build |
+| `pnpm e2e` | Browser tests against the production build. Run `pnpm build` first |
+| `pnpm e2e:firefox` | The same with Firefox as the second device. First: `pnpm --dir web exec playwright install firefox` |
+
+Copy `.env.example` to `.env` to change settings. `scripts/run.mjs` loads it.
+
+If a phone cannot open the LAN address, check that the computer's firewall allows port 3000 and
+that the Wi-Fi does not isolate its clients.
+
+## Browser tests
+
+`web/e2e/bridge.spec.ts` gives every device its own browser process and compares SHA-256 digests of
+what arrives. To test a running build instead of starting one:
+
+```sh
+cd web
+BRIDGE_E2E_URL=http://localhost:3000 pnpm exec playwright test
+```
+
+`BRIDGE_E2E_URL` also takes a LAN address (`pnpm build && node scripts/run.mjs --start --lan`) or
+the HTTPS front (`pnpm start:https`, then `https://<address>:8443`; its certificate is accepted by
+the tests).
+
+| Variable | Effect |
+| --- | --- |
+| `BRIDGE_E2E_PEER=firefox` | In `bridge.spec.ts`, every device except the first is Firefox |
+| `BRIDGE_E2E_RELAY=1` | Adds the relay tests; `compat.spec.ts` pairs use the relay only. Coturn must run |
+| `BRIDGE_E2E_RESTART=1` | Adds the server restart test, see below |
+| `BRIDGE_E2E_WEBKIT_EXEC` | Launcher for WebKit, see below |
+
+- Interrupted transfers are not timed. A script in the page holds file frames back from a chosen
+  offset, so the transfer stops at an exact byte. It then reloads a page or closes the peer
+  connection, and counts the offset and bytes sent after the resume.
+- The network drop is emulated: the browser goes offline and the test closes that page's socket and
+  peer connection. No real network interface changes.
+- Two large-file tests send 270 MiB. One receives into IndexedDB and downloads, on any page. The
+  other streams to a stubbed save dialog that writes to private storage, on HTTPS or localhost only.
+  The real dialog is not tested, nor is interrupting a transfer to disk.
+- They write hundreds of megabytes under the output folder and `/tmp`. If `/tmp` is in memory and
+  nearly full, downloads fail with "canceled" or "no space".
+- A page says "Connected directly" only when both addresses are of a known kind. Between Chromium
+  and Firefox it says "Connected".
+- Behind the HTTPS front, rate limits are per address: 30 create, join or resume attempts at once,
+  then one every two seconds. Wait a minute between full runs.
+- A device that vanishes without unloading (crash, lost network) still shows as connected for about
+  5 seconds in Chromium, until its connection checks go unanswered.
+
+### Server restart
+
+The test starts and kills the Rust server itself, so run it alone, with only the web app running and
+port 8080 free:
+
+```sh
+pnpm build
+cd web && pnpm start &
+BRIDGE_E2E_URL=http://localhost:3000 BRIDGE_E2E_RESTART=1 pnpm exec playwright test -g restarted
+```
+
+## TURN relay
+
+Devices on one network do not need it. To run Coturn locally, set these in `.env`, with your LAN
+address:
+
+```sh
+BRIDGE_TURN_URLS=turn:192.168.1.10:3478?transport=udp
+BRIDGE_TURN_SECRET=<openssl rand -hex 32>
+BRIDGE_TURN_ALLOW_IP=192.168.1.10
+```
+
+Then:
+
+```sh
+docker compose --env-file .env up -d
+pnpm build && BRIDGE_E2E_RELAY=1 pnpm e2e -g relay   # with the same variables set
+```
+
+The server needs the same variables; `pnpm start` reads them from `.env`. The tests force both
+browsers through the relay. Stop it with `docker compose --env-file .env down`.
+
+## Deployment
+
+Run the Rust binary and `next start` behind an HTTPS reverse proxy. Route `/ws` straight to Rust
+and the rest to Next.js. Follow the checklist in [SECURITY.md](SECURITY.md).
+
+## WebKit
+
+`e2e/compat.spec.ts` covers device emulation, missing-API fallbacks and WebKit pairs. WebKit and
+Firefox tests skip when those browsers are not installed. Where Playwright's WebKit cannot start
+(this Arch-based machine lacks its Ubuntu libraries), point `BRIDGE_E2E_WEBKIT_EXEC` at a launcher
+that provides them and set `PLAYWRIGHT_SKIP_VALIDATE_HOST_REQUIREMENTS=1`.
+
+On a plain-HTTP LAN address the disk-streaming test is skipped: browsers withhold that API there.
+The safety code is still shown, with a warning. WebKit pairs cannot connect there without the relay
+or Avahi: the tests expose its address through the microphone permission, which needs HTTPS or
+localhost.

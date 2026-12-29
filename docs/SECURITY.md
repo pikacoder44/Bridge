@@ -1,0 +1,162 @@
+# Security
+
+Threat model and review findings, current as of the overnight review of 2026-12-29.
+
+## Threat model
+
+| Attacker | Can try to | What stops it |
+| --- | --- | --- |
+| Stranger who can reach `/ws` | guess codes, exhaust the server, use the relay | 40-bit single-use codes, limits (see M1, M2, L6) |
+| Someone who sees a code or link | join instead of the intended device | nothing; the code is the only admission |
+| Paired device that is hostile | send unwanted or damaging data | consent for files, schemas, size and rate bounds |
+| Another website | use the server from the victim's browser | `Origin` allow-list |
+| Signalling server, hostile or compromised | sit between two devices | the optional safety code |
+| Web server, hostile or compromised | change the code that runs | nothing |
+| Network observer | read transfers | DTLS |
+| Active attacker on the network | alter the page, then anything | HTTPS with a certificate the device trusts; nothing on plain HTTP |
+
+## What protects a transfer
+
+- **Encryption.** WebRTC's mandatory DTLS. A TURN relay forwards ciphertext. Bridge adds no
+  cryptography of its own.
+- **Sessions.** A device can signal only members of its own session, and the server sets `from`.
+  Resume tokens are 128 random bits, rotated on each resume, kept in `sessionStorage`.
+- **Codes.** 40 random bits from a CSPRNG, usable once, valid for 10 minutes. A socket is closed
+  after 5 wrong guesses, and join attempts are rate limited.
+- **Consent.** File bytes are ignored until accepted, and a file that exceeds its announced size
+  fails. A file is re-accepted without asking only after it was accepted from the same member, and a
+  failing one only three times. Stored partial files are reused only for the member they came from.
+  Texts and links need no consent.
+- **Hostile input.** Every message is parsed against a schema and bounded. File names lose path
+  separators, control characters and bidirectional overrides. Only `http` and `https` text becomes a
+  link. Received files are typed `application/octet-stream`, so they never open as a page on
+  Bridge's origin.
+- **Browser hardening.** Content-Security-Policy, `no-referrer`, `nosniff`, no framing. Codes sit
+  after `#` in links, so they do not reach web server logs.
+
+The safety code is 96 bits of SHA-256 over both DTLS fingerprints. Comparing it is optional and
+manual, and it is not shown if either description lists two different fingerprints. It also shows on
+plain-HTTP pages, where it proves little: an attacker who can replace the page can replace the code.
+Bridge does not scan files. Device names are self-reported.
+
+## Findings
+
+| Id | Severity | Finding | Status |
+| --- | --- | --- | --- |
+| H1 | High | Safety codes could be made to match | Fixed |
+| H2 | High | TURN relay reached private addresses | Fixed for the ranges probed |
+| M1 | Medium | One client can stop everyone pairing | **Partly fixed** |
+| M2 | Medium | The default rate limit is shared | Fixed behind the HTTPS front; accepted otherwise |
+| M3 | Medium | A trusted `X-Forwarded-For` could be forged | Fixed behind the HTTPS front; documented otherwise |
+| L1 | Low | Codes and tokens in trace logs | Fixed |
+| L2 | Low | A pairing link joins at once | Accepted |
+| L3 | Low | Resume matched partial files across members | Fixed |
+| L4 | Low | A hostile paired device could slow the page | Fixed, page rendering not measured |
+| L5 | Low | Development servers on the network | Open, avoid |
+| L6 | Low | Anyone can use the relay once it is public | Open |
+
+### H1. Safety code bypass: fixed
+
+A hostile signalling server could add a decoy `a=fingerprint` line, which Firefox kept while using
+another. No code is shown unless each description has exactly one distinct value
+(`web/lib/peer.ts`, `peer.test.ts`). Checked in Playwright Firefox with case and spacing variants.
+Changing the fingerprint on a live connection stopped all data in Chromium and Firefox, so that
+cannot restore a matching code. Not checked in WebKit.
+
+### H2. TURN relay: fixed for the ranges probed
+
+`compose.yml` runs Coturn 4.13.1 with the image's config file ignored, denies private, loopback,
+link-local and test ranges and the IPv6 forms that carry IPv4, refuses TCP peers, and sets quotas.
+Probed with the compose command on spare loopback ports: `10.1.2.3` and its mapped, translated,
+NAT64 and Teredo forms get 403, a TCP allocation gets 442, a public address is permitted.
+`server/tests/compose.rs` fails if a guard line is removed. TURN over TLS is off by default; it was
+checked with a self-signed certificate and `turnutils_uclient`, not with a browser.
+
+Still allowed, so check before exposing a relay:
+
+- The host's own public addresses, and **global IPv6 addresses of machines on its network**. Add a
+  `--denied-peer-ip` for your IPv6 prefix and public IPv4 address.
+- Everything on the address in `BRIDGE_TURN_ALLOW_IP`. Leave it unset on a public relay.
+
+### M1. Pairing denial of service: partly fixed
+
+Sockets that never enter are closed after 10 s; a dropped session nobody joined ends after 60 s;
+such a session ends 30 minutes after `create` however often its code is renewed; `invite` is rate
+limited; with trusted addresses one address holds at most 100 sockets. Socket tests pass.
+
+Remaining: without trusted addresses one client can hold up to 5000 sessions for 30 minutes at a
+time. A session someone joined (the attacker's second socket is enough) has no lifetime limit while
+its sockets stay open. About 50 addresses can fill the session table despite the per-address cap.
+
+### M2 and M3. Rate limits and `X-Forwarded-For`
+
+`pnpm dev:https` and `start:https` put Caddy in front, with Next and Rust on loopback and trusted
+addresses on. Probed with the real `deploy/Caddyfile` against echo servers: forged, repeated and
+`Connection`-listed `X-Forwarded-For` headers were all replaced with the real address, on `/ws`,
+its variants and the Next route. The admin API is off.
+
+In the other modes all clients share one bucket, so a flood refuses everyone while it lasts. Next
+alone passes a forged header through, so set `BRIDGE_TRUST_PROXY=true` only behind a proxy that
+overwrites or appends it (`.env.example` says so). Any local process can reach Rust on loopback and
+name any address.
+
+### L1. Trace logging: fixed
+
+`server/src/main.rs` drops `tungstenite` and `axum::serve` events below `info` whatever `RUST_LOG`
+says. `tests/logging.rs` passes.
+
+### L2. Pairing link auto-join: accepted
+
+Scanning the link must work, and no file is received without consent. Texts and links from the other
+device do appear without consent, so a link from a stranger puts you in their session.
+
+### L3. Resume across members: fixed
+
+A stored partial file is matched only for the member it was received from
+(`web/lib/transfer.ts`, transfer tests).
+
+### L4. Page slowdown by a paired device: fixed
+
+Queued frames are charged at least 1 KiB each, control messages are bounded, unanswered offers stay
+out of history, automatic restarts stop after three, and the server now queues relayed `signal` data
+as text instead of parsed JSON. Transfer and socket tests pass. The cost of showing a list of up to
+2000 entries was not measured.
+
+### L5. Development servers on the network
+
+`pnpm dev:lan` and `dev:https` let other devices reach Next's development server, with its source
+maps and debugging endpoints (not probed). Use them only on a network you trust, briefly;
+`start:https` serves the production build. `dev:lan` is plain HTTP, so anyone on the network can
+also alter the page.
+
+### L6. Relay use by strangers
+
+Any socket that sends `create` gets 6-hour credentials under a new user name, so `user-quota` does
+not limit one person and about 30 of them can use up `total-quota=300`. There is no bandwidth cap.
+Before a public relay, limit `create` per address at the proxy, set `--bps-capacity`, and watch
+traffic.
+
+### Accepted limits
+
+- Anyone who sees a code before it is used can take the place of the intended device.
+- The CSP allows inline scripts, which Next.js needs on statically rendered pages. It does not
+  restrict WebRTC, so injected script could still send data out. No injection point was found.
+- No HSTS header; set it where public HTTPS ends.
+- The HTTPS front's certificate authority key is in the Docker volume `bridge-caddy-data`. A device
+  that trusts its root certificate trusts that authority for any site (`deploy/README.md`).
+- A duplicated tab copies the resume token and takes over the original tab's place.
+- The Coturn secret is visible in the host's process list.
+
+## Dependencies
+
+`pnpm audit` in `web/`: no known vulnerabilities (2026-12-29). `cargo audit` 0.23.0 on `server/Cargo.lock`: 123 crates,
+1695 advisories, none reported. Yanked crates were not checked (no local crates.io index).
+
+## Production checklist
+
+- Serve over HTTPS. Set `BRIDGE_ALLOWED_ORIGINS` to the public URL.
+- Route `/ws` through a proxy that limits rate and connections per client and overwrites or appends
+  `X-Forwarded-For`, then set `BRIDGE_TRUST_PROXY=true`. The local Caddy front is not meant for the
+  internet.
+- For a relay: enable TLS, deny your own public addresses and IPv6 prefix, leave
+  `BRIDGE_TURN_ALLOW_IP` unset, cap bandwidth.

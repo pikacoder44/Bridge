@@ -1,0 +1,20 @@
+{
+  "name": "bridge",
+  "private": true,
+  "scripts": {
+    "setup": "pnpm --dir web install && pnpm --dir web exec playwright install chromium",
+    "dev": "node scripts/run.mjs",
+    "dev:lan": "node scripts/run.mjs --lan",
+    "build": "pnpm --dir web build && cd server && cargo build --release",
+    "start": "node scripts/run.mjs --start",
+    "dev:https": "node scripts/run.mjs --https",
+    "start:https": "node scripts/run.mjs --https --start",
+    "format": "pnpm --dir web format && cd server && cargo fmt",
+    "check": "pnpm check:web && pnpm check:server",
+    "check:web": "pnpm --dir web format:check && pnpm --dir web lint && pnpm --dir web typecheck && pnpm --dir web test",
+    "check:server": "cd server && cargo fmt --check && cargo clippy --all-targets -- -D warnings && cargo test",
+    "e2e": "pnpm --dir web e2e",
+    "e2e:firefox": "BRIDGE_E2E_PEER=firefox pnpm --dir web e2e"
+  },
+  "packageManager": "pnpm@12.30.1"
+}

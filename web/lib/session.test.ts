@@ -1,0 +1,396 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { BridgeSession, deviceName, INITIAL } from "./session";
+
+class FakeSocket {
+  static OPEN = 1;
+  static all: FakeSocket[] = [];
+  readyState = 1;
+  sent: { type: string; [key: string]: unknown }[] = [];
+  onopen: (() => void) | null = null;
+  onclose: (() => void) | null = null;
+  onmessage: ((event: { data: string }) => void) | null = null;
+  constructor() {
+    FakeSocket.all.push(this);
+  }
+  send(data: string) {
+    this.sent.push(JSON.parse(data));
+  }
+  close() {
+    this.readyState = 3;
+  }
+  receive(message: object) {
+    this.onmessage?.({ data: JSON.stringify(message) });
+  }
+}
+
+const socket = () => FakeSocket.all.at(-1)!;
+const welcome = (resumeToken: string) => ({
+  type: "welcome",
+  peerId: "b",
+  resumeToken,
+  peers: [],
+  iceServers: [],
+  invite: { code: "ABCDEFGH", expiresInSeconds: 600 },
+});
+
+function storage() {
+  const items = new Map<string, string>();
+  return {
+    getItem: (key: string) => items.get(key) ?? null,
+    setItem: (key: string, value: string) => void items.set(key, value),
+    removeItem: (key: string) => void items.delete(key),
+  };
+}
+
+class FakeChannel {
+  readyState = "connecting";
+  binaryType = "";
+  onopen: (() => void) | null = null;
+  onclose: (() => void) | null = null;
+  onmessage: (() => void) | null = null;
+  send() {}
+}
+
+/** A connection whose progress the test decides. */
+class FakePC {
+  static all: FakePC[] = [];
+  connectionState = "new";
+  signalingState = "stable";
+  localDescription: { type: string; sdp: string } | null = null;
+  remoteDescription: { type: string; sdp: string } | null = null;
+  iceTransport: { onselectedcandidatepairchange: (() => void) | null } = {
+    onselectedcandidatepairchange: null,
+  };
+  sctp = { maxMessageSize: 65536, transport: { iceTransport: this.iceTransport } };
+  /** The selected pair's candidate types, local then remote. */
+  route?: [string, string];
+  channel = new FakeChannel();
+  restarts = 0;
+  configured: unknown;
+  onicecandidate: ((event: object) => void) | null = null;
+  onconnectionstatechange: (() => void) | null = null;
+  constructor() {
+    FakePC.all.push(this);
+  }
+  createDataChannel() {
+    return this.channel;
+  }
+  async setLocalDescription() {
+    // A browser may report a candidate before the description has been sent.
+    this.onicecandidate?.({ candidate: { candidate: "early" } });
+    const type = this.signalingState === "have-remote-offer" ? "answer" : "offer";
+    this.localDescription = { type, sdp: "v=0" };
+    this.signalingState = type === "offer" ? "have-local-offer" : "stable";
+  }
+  async setRemoteDescription(description: { type: string; sdp: string }) {
+    this.remoteDescription = description;
+    this.signalingState = description.type === "offer" ? "have-remote-offer" : "stable";
+  }
+  async addIceCandidate() {}
+  setConfiguration(configuration: unknown) {
+    this.configured = configuration;
+  }
+  restartIce() {
+    this.restarts++;
+  }
+  async getStats() {
+    if (!this.route) return new Map();
+    const [local, remote] = this.route;
+    return new Map<string, object>([
+      [
+        "p",
+        {
+          id: "p",
+          type: "candidate-pair",
+          nominated: true,
+          state: "succeeded",
+          localCandidateId: "l",
+          remoteCandidateId: "r",
+        },
+      ],
+      ["l", { id: "l", candidateType: local }],
+      ["r", { id: "r", candidateType: remote }],
+    ]);
+  }
+  close() {
+    this.connectionState = "closed";
+  }
+  become(state: string) {
+    this.connectionState = state;
+    this.onconnectionstatechange?.();
+  }
+  open() {
+    this.signalingState = "stable";
+    this.channel.readyState = "open";
+    this.become("connected");
+    this.channel.onopen?.();
+  }
+}
+
+let events: Record<string, () => void>;
+let page: { visibilityState: string };
+let session: BridgeSession;
+let tab: ReturnType<typeof storage>;
+
+beforeEach(() => {
+  vi.useFakeTimers();
+  FakeSocket.all = [];
+  tab = storage();
+  const target = {
+    addEventListener: (type: string, listener: () => void) => void (events[type] = listener),
+  };
+  events = {};
+  FakePC.all = [];
+  vi.stubGlobal("window", { ...target, localStorage: storage(), sessionStorage: tab });
+  page = { ...target, visibilityState: "visible" };
+  vi.stubGlobal("document", page);
+  vi.stubGlobal("RTCPeerConnection", FakePC);
+  vi.stubGlobal("location", { protocol: "http:", host: "bridge.test" });
+  vi.stubGlobal("WebSocket", FakeSocket);
+  session = new BridgeSession();
+  session.subscribe(() => {});
+});
+
+afterEach(() => {
+  vi.useRealTimers();
+  vi.unstubAllGlobals();
+});
+
+describe("BridgeSession", () => {
+  it("can be built without a browser", () => {
+    vi.unstubAllGlobals();
+    expect(new BridgeSession().getSnapshot()).toBe(INITIAL);
+  });
+
+  it("resumes with the latest token after the socket drops, and forgets it on leave", () => {
+    session.create();
+    socket().onopen!();
+    socket().receive(welcome("first"));
+    expect(session.getSnapshot().phase.name).toBe("session");
+
+    socket().onclose!();
+    expect(session.getSnapshot().server).toBe("reconnecting");
+    vi.advanceTimersByTime(1000);
+    socket().onopen!();
+    expect(socket().sent).toEqual([{ type: "resume", resumeToken: "first" }]);
+    socket().receive(welcome("second"));
+    expect(session.getSnapshot().server).toBe("online");
+    expect(tab.getItem("bridge.resume")).toBe("second");
+
+    session.leave();
+    expect(socket().sent.at(-1)).toEqual({ type: "leave" });
+    expect(tab.getItem("bridge.resume")).toBeNull();
+    expect(session.getSnapshot().phase).toEqual({ name: "idle" });
+  });
+
+  it("rejoins from a stored token after a reload", () => {
+    tab.setItem("bridge.resume", "kept");
+    const reloaded = new BridgeSession();
+    reloaded.subscribe(() => {});
+    socket().onopen!();
+    expect(socket().sent).toEqual([{ type: "resume", resumeToken: "kept" }]);
+    socket().receive({ type: "error", code: "resume-failed" });
+    expect(reloaded.getSnapshot().phase.name).toBe("idle");
+    expect(tab.getItem("bridge.resume")).toBeNull();
+  });
+
+  it("explains a wrong code and an unreachable server", () => {
+    session.join("nope");
+    expect(session.getSnapshot().phase).toMatchObject({ name: "idle", error: expect.any(String) });
+    session.join("ABCD-EFGH");
+    socket().receive({ type: "error", code: "not-found" });
+    expect(session.getSnapshot().phase).toMatchObject({
+      error: expect.stringContaining("does not match"),
+    });
+    session.create();
+    vi.advanceTimersByTime(10_000);
+    expect(session.getSnapshot().phase).toMatchObject({
+      error: expect.stringContaining("Could not reach"),
+    });
+  });
+
+  it("names a device from its user agent", () => {
+    expect(deviceName("Mozilla/5.0 (iPhone) Version/17 Safari/604.1")).toBe("Safari on iPhone");
+  });
+});
+
+// Our id is "b": we make the offers to "c" and wait for those of "a".
+describe("BridgeSession recovery", () => {
+  const settle = () => vi.advanceTimersByTimeAsync(100);
+  const member = (id: string, online = true) => ({ id, name: id, online });
+  const peers = (...ids: string[]) => ids.map((id) => member(id));
+  const signals = () =>
+    socket()
+      .sent.filter((m) => m.type === "signal")
+      .map((m) => m.data as Record<string, unknown>);
+  const pc = () => FakePC.all.at(-1)!;
+  const link = () => session.getSnapshot().devices.map((d) => d.link);
+  const relay = [{ urls: ["turn:relay.test"] }];
+
+  async function enter(id: string, extra: object = {}) {
+    session.create();
+    socket().onopen!();
+    socket().receive({ ...welcome("token"), peers: peers(id), ...extra });
+    await settle();
+  }
+  async function resume(id: string, extra: object = {}) {
+    socket().onopen!();
+    socket().receive({ ...welcome("next"), peers: peers(id), ...extra });
+    await settle();
+  }
+
+  it("sends candidates after the description they belong to", async () => {
+    await enter("c");
+    expect(signals().map((s) => Object.keys(s)[1])).toEqual(["description", "candidate"]);
+  });
+
+  it("restarts ICE after a failure, then replaces the connection", async () => {
+    await enter("c");
+    const first = pc();
+    first.open();
+    await settle();
+    expect(link()).toEqual(["connected"]);
+    first.become("failed");
+    await settle();
+    expect(first.restarts).toBe(1);
+    expect(FakePC.all).toHaveLength(1);
+    expect(link()).toEqual(["interrupted"]);
+    await vi.advanceTimersByTimeAsync(15_000);
+    expect(FakePC.all).toHaveLength(2);
+    expect(first.connectionState).toBe("closed");
+  });
+
+  it("asks for a new connection when the other side makes the offers", async () => {
+    await enter("a");
+    socket().receive({
+      type: "signal",
+      from: "a",
+      data: { conn: "1", description: { type: "offer", sdp: "v=0" } },
+    });
+    await settle();
+    pc().open();
+    pc().become("failed");
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(signals().at(-1)).toEqual({ restart: true });
+  });
+
+  it("applies fresh relay credentials to an ICE restart offered to it", async () => {
+    await enter("a");
+    const offer = { conn: "1", description: { type: "offer", sdp: "v=0" } };
+    socket().receive({ type: "signal", from: "a", data: offer });
+    await settle();
+    socket().onclose!();
+    await vi.advanceTimersByTimeAsync(1000);
+    await resume("a", { iceServers: relay });
+    socket().receive({ type: "signal", from: "a", data: offer });
+    await settle();
+    expect(pc().configured).toEqual({ iceServers: relay });
+  });
+
+  it("starts again when the signalling socket drops during negotiation", async () => {
+    await enter("c");
+    socket().onclose!();
+    await vi.advanceTimersByTimeAsync(1000);
+    await resume("c");
+    expect(FakePC.all).toHaveLength(2);
+    expect(signals()[0]).toHaveProperty("description");
+  });
+
+  it("keeps working links when the server has forgotten the session", async () => {
+    await enter("c");
+    pc().open();
+    pc().become("disconnected");
+    socket().onclose!();
+    await vi.advanceTimersByTimeAsync(1000);
+    socket().onopen!();
+    socket().receive({ type: "error", code: "resume-failed" });
+    await settle();
+    expect(session.getSnapshot().phase.name).toBe("session");
+    pc().become("connected");
+    await settle();
+    expect(link()).toEqual(["connected"]);
+    session.reconnect("c");
+    expect(link()).toEqual(["connected"]);
+    pc().become("failed");
+    await settle();
+    expect(session.getSnapshot().phase.name).toBe("ended");
+  });
+
+  it("leaves an attempt under way alone when the page becomes visible", async () => {
+    await enter("c");
+    events.visibilitychange();
+    events.visibilitychange();
+    await settle();
+    expect(FakePC.all).toHaveLength(1);
+  });
+
+  it("tries again on a new network after giving up", async () => {
+    await enter("c");
+    await vi.advanceTimersByTimeAsync(70_000);
+    expect(link()).toEqual(["failed"]);
+    const made = FakePC.all.length;
+    events.online();
+    await resume("c");
+    expect(FakePC.all.length).toBe(made + 1);
+    expect(link()).toEqual(["connecting"]);
+  });
+
+  it("resumes before relay credentials expire", async () => {
+    await enter("c", { iceServers: relay });
+    const first = socket();
+    await vi.advanceTimersByTimeAsync(5 * 60 * 60 * 1000);
+    expect(socket()).not.toBe(first);
+    socket().onopen!();
+    expect(socket().sent).toEqual([{ type: "resume", resumeToken: "token" }]);
+  });
+
+  it.each(["c", "a"])(
+    "says within 30 s that %s is not connecting, and keeps trying",
+    async (id) => {
+      await enter(id);
+      const problem = () => session.getSnapshot().devices[0].problem;
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(problem()).toBeUndefined();
+      await vi.advanceTimersByTimeAsync(20_000);
+      expect(link()).toEqual(["connecting"]);
+      expect(problem()).toContain("Still trying");
+      if (id === "a") {
+        socket().receive({
+          type: "signal",
+          from: id,
+          data: { conn: "1", description: { type: "offer", sdp: "v=0" } },
+        });
+        await settle();
+      }
+      pc().open();
+      await settle();
+      expect(problem()).toBeUndefined();
+    },
+  );
+
+  it.each([
+    ["host", "prflx"],
+    ["prflx", "host"],
+  ] as [string, string][])("does not claim direct for %s to %s", async (local, remote) => {
+    await enter("c");
+    pc().route = [local, remote];
+    pc().open();
+    await settle();
+    expect(link()).toEqual(["connected"]);
+    pc().route = ["host", "relay"];
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(link()).toEqual(["relay"]);
+  });
+
+  it("follows a route that changes later", async () => {
+    await enter("c");
+    pc().route = ["host", "srflx"];
+    pc().open();
+    await settle();
+    expect(link()).toEqual(["direct"]);
+    pc().route = ["relay", "host"];
+    pc().iceTransport.onselectedcandidatepairchange?.();
+    await settle();
+    expect(link()).toEqual(["relay"]);
+  });
+});

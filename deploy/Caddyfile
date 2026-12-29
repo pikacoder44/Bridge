@@ -1,0 +1,28 @@
+# Local HTTPS front, started by `pnpm dev:https` and `pnpm start:https`, which set the variables.
+# It is the only listener other devices reach.
+{
+	admin off
+	# Never touch the system trust store, and open no plain-HTTP port.
+	skip_install_trust
+	auto_https disable_redirects
+	# Proxy error entries include client addresses and request headers.
+	log {
+		exclude http.log.error
+	}
+}
+
+{$BRIDGE_HTTPS_SITES} {
+	bind {$BRIDGE_HTTPS_BIND}
+	tls internal
+
+	# With no trusted_proxies set, Caddy replaces whatever X-Forwarded-For a client sends with the
+	# address it sees. That is what makes BRIDGE_TRUST_PROXY=true safe here: never add
+	# trusted_proxies without a proxy of your own in front.
+	@server path /ws /health
+	handle @server {
+		reverse_proxy {$BRIDGE_WS_UPSTREAM}
+	}
+	handle {
+		reverse_proxy {$BRIDGE_WEB_UPSTREAM}
+	}
+}
