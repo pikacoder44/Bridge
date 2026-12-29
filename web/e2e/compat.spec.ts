@@ -416,3 +416,18 @@ for (const engines of [
   test(`${engines[0]}: transfer and text work with all of them missing`, async ({ open }) => {
     await exchangeWithout(open, engines, ALL, MISSING.clipboard[1]);
   });
+
+test("webkit as iPhone SE answers a request without leaving an open panel", async ({ open }) => {
+  const phone = await open("webkit", emulate("iPhone SE", "webkit"));
+  const other = await open("chromium");
+  await pair(other, phone);
+  await button(phone, "Help").click();
+  await choose(other, "over-help.bin", noise(10));
+  const dialog = phone.getByRole("dialog");
+  await expect(dialog.getByRole("region", { name: "Incoming" })).toBeVisible();
+  const downloading = phone.waitForEvent("download");
+  await button(dialog, "Accept over-help.bin").tap();
+  await downloading;
+  await expect(row(other, "over-help.bin")).toContainText("delivered");
+  await expect(dialog).toBeVisible();
+});

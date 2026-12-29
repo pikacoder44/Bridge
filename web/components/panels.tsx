@@ -42,7 +42,7 @@ function SoundToggle() {
     <Button
       variant="ghost"
       size="icon"
-      aria-label="Sound for incoming files"
+      aria-label="Sound for incoming items"
       aria-pressed={on}
       title={on ? "Sound is on" : "Sound is off"}
       onClick={() => setSound(!on)}

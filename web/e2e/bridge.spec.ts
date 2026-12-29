@@ -725,7 +725,7 @@ test("home asks before it ends a session", async ({ host, guest }) => {
   await expect(host.getByRole("alertdialog")).toHaveCount(0);
 });
 
-test("requests are announced once each, and only with sound on", async ({ host, guest }) => {
+test("files, texts and links chime once each, and only with sound on", async ({ host, guest }) => {
   await guest.evaluate(() => {
     const start = OscillatorNode.prototype.start;
     Object.assign(window, { notes: 0 });
@@ -736,7 +736,7 @@ test("requests are announced once each, and only with sound on", async ({ host, 
   });
   const notes = () => guest.evaluate(() => (window as unknown as { notes: number }).notes);
   await pair(host, guest);
-  const toggle = button(guest, "Sound for incoming files");
+  const toggle = button(guest, "Sound for incoming items");
   await expect(toggle).toHaveAttribute("aria-pressed", "false");
   await choose(host, { name: "quiet.txt", buffer: randomBytes(1) });
   await expect(row(guest, "quiet.txt")).toBeVisible();
@@ -747,10 +747,21 @@ test("requests are announced once each, and only with sound on", async ({ host, 
   await expect.poll(notes).toBe(2);
   await choose(host, { name: "loud.txt", buffer: randomBytes(1) });
   await expect.poll(notes).toBe(4);
+  let expected = 4;
+  for (const body of ["a note", "https://example.com/"]) {
+    await host.getByLabel("Text or link").fill(body);
+    await button(host, "Send text").click();
+    await expect.poll(notes).toBe((expected += 2));
+  }
+  // What you send yourself is silent, and nor does a redraw or a reconnection replay anything.
   await button(guest, "Decline quiet.txt").click();
+  await guest.getByLabel("Text or link").fill("a reply");
+  await button(guest, "Send text").click();
+  await guest.evaluate(() => net.connections.at(-1)!.close());
+  await connected(guest);
   await expect(row(guest, "loud.txt")).toBeVisible();
-  await guest.waitForTimeout(300); // There is no event for "nothing played".
-  expect(await notes()).toBe(4);
+  await guest.waitForTimeout(1_000); // There is no event for "nothing played".
+  expect(await notes()).toBe(expected);
 });
 
 test("several requests on a small screen, without motion", async ({ host, guest }) => {
@@ -779,4 +790,64 @@ test("several requests on a small screen, without motion", async ({ host, guest 
   await expect(card).toHaveCount(0);
   expect(await guest.title()).not.toContain("Incoming");
   for (const name of [long, "second.png"]) await expect(row(host, name)).toContainText("delivered");
+});
+
+test("a request is reachable inside whichever panel is open", async ({ host, guest }) => {
+  await guest.setViewportSize({ width: 320, height: 568 });
+  await pair(host, guest);
+  const card = guest.getByRole("region", { name: "Incoming" });
+  for (const panel of ["History", "Settings", "Help"]) {
+    await button(guest, panel).click();
+    const dialog = guest.getByRole("dialog");
+    await expect(dialog).toBeVisible();
+    const name = `${panel}.txt`;
+    await choose(host, { name, buffer: randomBytes(5) });
+    await expect(dialog.getByRole("region", { name: "Incoming" })).toBeVisible();
+    await expect(card).toHaveCount(1);
+    // The panel's own Close stays clear of the card.
+    const close = (await button(guest, "Close").boundingBox())!;
+    expect((await card.boundingBox())!.y).toBeGreaterThanOrEqual(close.y + close.height);
+    const got = await receive(guest, () => button(guest, `Accept ${name}`).click());
+    expect(got.name).toBe(name);
+    await expect(card).toHaveCount(0);
+    await expect(dialog).toBeFocused();
+    await guest.keyboard.press("Escape");
+    await expect(dialog).toHaveCount(0);
+  }
+});
+
+test("requests can be answered from the keyboard without losing focus", async ({
+  host,
+  guest,
+  device,
+}) => {
+  const third = await device("Cy");
+  await pair(host, guest);
+  await button(host, "Add device").click();
+  await join(third, (await host.getByTestId("code").textContent())!);
+  await expect(third.getByTestId("device")).toHaveCount(2);
+  await choose(host, { name: "from-ada.txt", buffer: randomBytes(3) });
+  await member(third, "Bea").getByRole("radio").check();
+  await member(guest, "Cy").getByRole("radio").check();
+  await choose(third, { name: "from-cy.txt", buffer: randomBytes(3) });
+  const card = guest.getByRole("region", { name: "Incoming" });
+  await expect(card).toContainText("2 files");
+  await expect(card).toContainText("From Ada");
+  await expect(card).toContainText("From Cy");
+
+  // Leaving is asked with the safe answer focused, even with a request in the dialog.
+  await guest.getByRole("link", { name: "Bridge home" }).press("Enter");
+  await expect(button(guest, "Stay connected")).toBeFocused();
+  await expect(guest.getByRole("alertdialog").getByRole("region")).toBeVisible();
+  await guest.keyboard.press("Enter");
+  await expect(guest.getByRole("alertdialog")).toHaveCount(0);
+
+  const accept = button(guest, "Accept from-ada.txt");
+  await expect(accept).toBeEnabled();
+  await accept.press("Enter");
+  await expect(card).toBeFocused();
+  await button(guest, "Decline from-cy.txt").press("Space");
+  await expect(card).toHaveCount(0);
+  await expect(guest.getByRole("heading", { level: 1 })).toBeFocused();
+  await expect(row(host, "from-ada.txt")).toContainText("delivered");
 });

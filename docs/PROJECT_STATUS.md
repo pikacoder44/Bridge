@@ -1,4 +1,8 @@
-# Project status (2026-12-29, after overnight hardening)
+# Project status (2026-12-29, after interface refinement)
+
+The owner reports that physical testing on Linux desktop and iPhone Safari passed for the MVP:
+both connect and the tested transfers work. That was before the interface changes below, which have
+not been run on a physical device. Which iOS features were exercised is not recorded.
 
 ## Recovery findings
 
@@ -7,24 +11,40 @@ built a working two-device version with 17 web and 13 Rust tests passing. Only i
 run was interrupted. Nothing was broken or reinstalled; the code was extended. There is no git
 repository.
 
-## Verified by automated tests (final code, this machine)
+## Verified by automated tests (production build, this machine)
 
 | Run | Passed | Skipped |
 | --- | --- | --- |
-| All browser specs, localhost, three times in a row | 34 each | 3 |
-| All browser specs with the TURN relay | 36 | 1 |
-| Server killed and restarted | 1 | 0 |
-| `bridge.spec`, Firefox as second device | 14 | 3 |
-| `bridge.spec` over the HTTPS front on the LAN address | 14 | 3 |
-| Web unit tests | 80 | 0 |
+| All browser specs, localhost, Linux WebKit included | 40 | 3 |
+| `bridge.spec`, Firefox as second device | 19 | 3 |
+| `bridge.spec`, plain HTTP on the LAN address | 18 | 4 |
+| All browser specs with the TURN relay (*) | 42 | 1 |
+| Server killed and restarted (*) | 1 | 0 |
+| HTTPS front: `bridge.spec`, then `compat.spec` (*) | 19 and 21 | 3 and 0 |
+| Web unit tests | 81 | 0 |
 | Rust tests | 39 | 0 |
 
-Skips are tests that need a different setup, covered by the other rows. Plain-HTTP LAN and the
-HTTPS `compat.spec` run were last executed before the final two small fixes in `session.ts`.
+(*) Run before a last focus fix in `components/incoming.tsx`. Localhost skips are the relay and
+restart tests, run separately; plain HTTP also skips streaming to disk, which needs HTTPS.
+
+Not passing: on plain HTTP over the LAN, every Linux WebKit test in `compat.spec` stops at
+"Connecting" (known: Avahi is off here). One Firefox run in five had two pairings stick at
+"Connecting" while the machine was heavily loaded; the cause is not established. Run the two spec
+files separately against the HTTPS front, or its per-address pairing limit fails them.
 
 Covered: pairing, up to 3 browser devices, files both ways byte for byte, 270 MiB to disk and to
 browser storage, resume after reload and dropped connection, text and links, history, TURN over UDP
 and TCP, server restart, Chromium, Firefox and Linux WebKit, phone and tablet emulation.
+
+## Interface refinement
+
+- Incoming files arrive in a reversed-colour card that stays on screen, with an optional chime
+  (off by default). Accept is disabled for 0.4 s after it appears.
+- The Bridge name leads home and asks before ending a session.
+- Files, texts and links have separate tinted surfaces and icons; motion respects reduced motion.
+- The card moves into an open History, Settings, Help or leave panel. Texts and links chime too.
+- Known: iPhone's silent switch mutes the chime. A request already chimed does not chime again if
+  it has to be answered a second time after repeated failures.
 
 ## Hardened overnight
 
@@ -55,9 +75,10 @@ and TCP, server restart, Chromium, Firefox and Linux WebKit, phone and tablet em
 
 ## Needs a physical device
 
-iPhone or iPad Safari: whether it connects on a home network, whether it accepts `wss` with the
-self-signed certificate, backgrounding and resume, memory near 1 GiB, several downloads at once,
-home-screen app. Also real Android and Edge.
+The new interface on iPhone: the card while scrolling and with the address bar collapsing, the
+chime after a tap and after returning to the tab, the leave dialog, the home indicator spacing.
+iPad. Still unrecorded: `wss` with the self-signed certificate, backgrounding and resume, memory
+near 1 GiB, several downloads at once, home-screen app, real Android and Edge.
 
 ## Needs external infrastructure
 

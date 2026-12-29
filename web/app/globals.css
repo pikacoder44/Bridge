@@ -123,7 +123,7 @@
   .surface {
     border: 1px solid color-mix(in oklch, var(--accent-line, var(--border)) 35%, var(--border));
     border-radius: var(--radius-xl);
-    background: color-mix(in oklch, var(--accent-line, transparent) 7%, var(--card));
+    background: color-mix(in oklch, var(--accent-line, transparent) 10%, var(--card));
     padding: 1rem;
   }
   .surface-files {
@@ -269,6 +269,11 @@
     opacity: 0;
     scale: 14;
   }
+}
+
+/* With a keyboard up there is little room: the card gives way to what is being typed. */
+body:has(textarea:focus, input:not([type="radio"]):focus) .incoming {
+  max-height: 35dvh;
 }
 
 @media (prefers-reduced-motion: reduce) {

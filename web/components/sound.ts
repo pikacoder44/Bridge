@@ -1,4 +1,4 @@
-// A short chime for incoming requests. Synthesised, so there is no audio file to ship.
+// A short chime for anything that arrives. Synthesised, so there is no audio file to ship.
 // Off until the user turns it on; nothing on screen depends on it.
 
 const KEY = "bridge.sound";
@@ -50,7 +50,8 @@ export function setSound(on: boolean) {
   for (const listener of listeners) listener();
 }
 
-export function notifyOffers(ids: string[]) {
+/** Files, texts and links alike: once for each id, however often it is seen. */
+export function notifyArrivals(ids: string[]) {
   if (announce(heard, ids) && soundEnabled()) chime();
 }
 

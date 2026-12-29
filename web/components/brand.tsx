@@ -2,9 +2,10 @@
 
 import { AlertDialog } from "@base-ui/react/alert-dialog";
 import Link from "next/link";
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { backdropClass, popupClass } from "@/components/ui/dialog";
+import { IncomingSlot } from "./incoming-slot";
 
 /** The way home. Home ends the session, so it asks first. */
 export function Brand({
@@ -17,6 +18,7 @@ export function Brand({
   onHome: () => void;
 }) {
   const [asking, setAsking] = useState(false);
+  const stay = useRef<HTMLButtonElement>(null);
   return (
     <AlertDialog.Root open={asking} onOpenChange={setAsking}>
       <Link
@@ -38,7 +40,8 @@ export function Brand({
       </Link>
       <AlertDialog.Portal>
         <AlertDialog.Backdrop className={backdropClass} />
-        <AlertDialog.Popup className={popupClass}>
+        {/* Not the first button in the card, where Enter would answer a request. */}
+        <AlertDialog.Popup className={popupClass} initialFocus={stay}>
           <AlertDialog.Title className="text-xl font-bold">Leave this session?</AlertDialog.Title>
           <AlertDialog.Description>
             Going home disconnects this device.
@@ -54,8 +57,11 @@ export function Brand({
             >
               Leave connection
             </Button>
-            <AlertDialog.Close render={<Button />}>Stay connected</AlertDialog.Close>
+            <AlertDialog.Close ref={stay} render={<Button />}>
+              Stay connected
+            </AlertDialog.Close>
           </div>
+          <IncomingSlot />
         </AlertDialog.Popup>
       </AlertDialog.Portal>
     </AlertDialog.Root>

@@ -77,6 +77,7 @@ A reverse proxy or hosting provider may keep its own access logs.
 | Where | What | Removed |
 | --- | --- | --- |
 | localStorage `bridge.name` | device name, only if you renamed the device | only by clearing site data |
+| localStorage `bridge.sound` | whether the incoming-file sound is on, only if you pressed the switch | only by clearing site data |
 | localStorage `bridge.history` | up to 100 entries: transfer id, direction, file name, size, other device's name, outcome (also declined, cancelled, failed), time. No texts | "Clear history", "Clear stored data", or pushed out by newer entries. No age limit |
 | sessionStorage `bridge.resume` | resume token | Leave, a new pairing, or closing the tab (a browser that restores tabs may restore it) |
 | IndexedDB `bridge` | accepted, unfinished files: data in 1 MiB blocks, plus name, size, fingerprint, transfer id, sender's member id (random, new at each pairing), time | on completion, cancel or failure; "Clear stored data"; or the 24 h purge |
