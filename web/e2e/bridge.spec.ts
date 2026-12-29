@@ -726,6 +726,16 @@ test("home asks before it ends a session", async ({ host, guest }) => {
 });
 
 test("files, texts and links chime once each, and only with sound on", async ({ host, guest }) => {
+  const toggle = button(guest, "Sound for incoming items");
+  // On in a fresh browser; each browser keeps its own choice across reloads.
+  for (const on of ["true", "false", "true"]) {
+    await expect(toggle).toHaveAttribute("aria-pressed", on);
+    await guest.reload();
+    await expect(toggle).toHaveAttribute("aria-pressed", on);
+    await expect(button(host, "Sound for incoming items")).toHaveAttribute("aria-pressed", "true");
+    await toggle.click();
+  }
+  await expect(toggle).toHaveAttribute("aria-pressed", "false");
   await guest.evaluate(() => {
     const start = OscillatorNode.prototype.start;
     Object.assign(window, { notes: 0 });
@@ -736,8 +746,6 @@ test("files, texts and links chime once each, and only with sound on", async ({ 
   });
   const notes = () => guest.evaluate(() => (window as unknown as { notes: number }).notes);
   await pair(host, guest);
-  const toggle = button(guest, "Sound for incoming items");
-  await expect(toggle).toHaveAttribute("aria-pressed", "false");
   await choose(host, { name: "quiet.txt", buffer: randomBytes(1) });
   await expect(row(guest, "quiet.txt")).toBeVisible();
   expect(await notes()).toBe(0);

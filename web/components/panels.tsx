@@ -44,6 +44,7 @@ function SoundToggle() {
       size="icon"
       aria-label="Sound for incoming items"
       aria-pressed={on}
+      className={on ? "" : "text-muted-foreground"}
       title={on ? "Sound is on" : "Sound is off"}
       onClick={() => setSound(!on)}
     >

@@ -39,7 +39,7 @@ and TCP, server restart, Chromium, Firefox and Linux WebKit, phone and tablet em
 ## Interface refinement
 
 - Incoming files arrive in a reversed-colour card that stays on screen, with an optional chime
-  (off by default). Accept is disabled for 0.4 s after it appears.
+  (on by default, per browser). Accept is disabled for 0.4 s after it appears.
 - The Bridge name leads home and asks before ending a session.
 - Files, texts and links have separate tinted surfaces and icons; motion respects reduced motion.
 - The card moves into an open History, Settings, Help or leave panel. Texts and links chime too.

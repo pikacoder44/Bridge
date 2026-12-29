@@ -1,10 +1,12 @@
 // A short chime for anything that arrives. Synthesised, so there is no audio file to ship.
-// Off until the user turns it on; nothing on screen depends on it.
+// On unless this browser turned it off; nothing on screen depends on it.
 
 const KEY = "bridge.sound";
 const listeners = new Set<() => void>();
 const heard = new Set<string>();
 let context: AudioContext | undefined;
+/** The choice made on this page, which still holds where storage does not. */
+let choice: boolean | undefined;
 
 /** True if any id has not been announced yet. Every id counts as announced afterwards. */
 export function announce(seen: Set<string>, ids: string[]) {
@@ -15,22 +17,29 @@ export function announce(seen: Set<string>, ids: string[]) {
 
 export function soundEnabled() {
   try {
-    return localStorage.getItem(KEY) === "on";
+    const saved = localStorage.getItem(KEY);
+    if (saved) return saved !== "off";
   } catch {
-    return false;
+    // Storage is blocked.
   }
+  return choice ?? true;
+}
+
+// Browsers only start audio from a user action: the first one on the page does it.
+function unlock() {
+  if (soundEnabled()) void open()?.resume();
 }
 
 export function subscribeSound(listener: () => void) {
+  // One pair of listeners, however many parts of the page show the setting.
+  if (!listeners.size) {
+    window.addEventListener("pointerup", unlock);
+    window.addEventListener("keydown", unlock);
+  }
   listeners.add(listener);
-  // Browsers only start audio from a user action; after a reload the next one does it.
-  const unlock = () => {
-    if (soundEnabled()) void open()?.resume();
-  };
-  window.addEventListener("pointerup", unlock);
-  window.addEventListener("keydown", unlock);
   return () => {
     listeners.delete(listener);
+    if (listeners.size) return;
     window.removeEventListener("pointerup", unlock);
     window.removeEventListener("keydown", unlock);
   };
@@ -38,15 +47,20 @@ export function subscribeSound(listener: () => void) {
 
 /** Call from a click: turning it on plays the sound once, so the user knows what to expect. */
 export function setSound(on: boolean) {
+  choice = on;
   try {
     localStorage.setItem(KEY, on ? "on" : "off");
   } catch {
-    // Private mode: the choice cannot be kept, so it stays off.
+    // Storage is blocked or full: the choice lasts until the page is closed.
   }
   if (on)
     void open()
       ?.resume()
-      .then(chime, () => {});
+      // Not if it was turned off again while the audio was starting.
+      .then(
+        () => soundEnabled() && chime(),
+        () => {},
+      );
   for (const listener of listeners) listener();
 }
 

@@ -21,7 +21,7 @@ function useArmed(key: string | number) {
   return armed === key;
 }
 
-export const useSound = () => useSyncExternalStore(subscribeSound, soundEnabled, () => false);
+export const useSound = () => useSyncExternalStore(subscribeSound, soundEnabled, () => true);
 
 /** Files waiting for an answer. Stays at the top of the page, or of the open panel. */
 export function Incoming({
