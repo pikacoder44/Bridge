@@ -162,7 +162,8 @@ pub fn client_address(headers: &HeaderMap, trust_proxy: bool) -> Option<IpAddr> 
         .trim()
         .parse()
         .ok()?;
-    Some(match address {
+    // Else every IPv4-mapped address would fall into the same /64.
+    Some(match address.to_canonical() {
         IpAddr::V6(v6) => IpAddr::V6(Ipv6Addr::from(u128::from(v6) & (u128::MAX << 64))),
         v4 => v4,
     })
@@ -198,5 +199,7 @@ mod tests {
         );
         assert_eq!(client_address(&headers, false), None);
         assert_eq!(client_address(&headers, true), "2001:db8::".parse().ok());
+        headers.append("x-forwarded-for", "::ffff:3.3.3.3".parse().expect("header"));
+        assert_eq!(client_address(&headers, true), "3.3.3.3".parse().ok());
     }
 }

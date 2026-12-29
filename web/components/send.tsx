@@ -12,10 +12,13 @@ export function SendPanel({
   device,
   onFiles,
   onText,
+  onComposing,
 }: {
   device: Device;
   onFiles: (peerId: string, files: File[]) => void;
   onText: (peerId: string, body: string) => void;
+  /** Something here would be lost if another device were shown. */
+  onComposing: (composing: boolean) => void;
 }) {
   const input = useRef<HTMLInputElement>(null);
   const [over, setOver] = useState(false);
@@ -23,6 +26,13 @@ export function SendPanel({
   const [text, setText] = useState("");
   const ready = isReady(device);
   const { id } = device;
+  const [picking, setPicking] = useState(false);
+  const composing = picking || !!text.trim();
+
+  useEffect(() => {
+    onComposing(composing);
+    return () => onComposing(false);
+  }, [composing, onComposing]);
 
   useEffect(() => {
     // The whole window accepts files; without this a missed drop would navigate away.
@@ -45,6 +55,14 @@ export function SendPanel({
     };
   }, [ready, id, onFiles]);
 
+  // Closing the file picker without choosing. React has no prop for it on an input.
+  useEffect(() => {
+    const picker = input.current;
+    const closed = () => setPicking(false);
+    picker?.addEventListener("cancel", closed);
+    return () => picker?.removeEventListener("cancel", closed);
+  }, []);
+
   function submit(event: FormEvent) {
     event.preventDefault();
     if (!ready || !text.trim()) return;
@@ -64,7 +82,10 @@ export function SendPanel({
           <Button
             className="pointer-coarse:w-full"
             disabled={!ready}
-            onClick={() => input.current?.click()}
+            onClick={() => {
+              setPicking(true);
+              input.current?.click();
+            }}
           >
             <FileUpIcon aria-hidden />
             Choose files
@@ -86,6 +107,7 @@ export function SendPanel({
           hidden
           aria-label="Files to send"
           onChange={(event) => {
+            setPicking(false);
             setSkipped(false);
             const files = [...(event.target.files ?? [])];
             if (files.length) onFiles(id, files);

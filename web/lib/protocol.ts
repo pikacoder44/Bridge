@@ -31,11 +31,41 @@ export const signalSchema = z.union([
       usernameFragment: z.string().nullish(),
     }),
   }),
-  z.object({ restart: z.literal(true) }),
+  // `conn`: the attempt the sender gave up on, so that a late request cannot end a newer one.
+  z.object({ restart: z.literal(true), conn: conn.optional() }),
 ]);
 
 const peer = z.object({ id: z.string(), name: z.string(), online: z.boolean() });
 const invite = z.object({ code: z.string(), expiresInSeconds: z.number() }).nullable();
+
+export const deviceKind = z.enum(["phone", "tablet", "computer"]);
+const radarDevice = z.object({ id: z.string().max(64), name: z.string(), kind: deviceKind });
+
+/** Messages on the presence socket (docs/DISCOVERY_AND_TRUST.md). */
+export const presenceMessageSchema = z.discriminatedUnion("type", [
+  z.object({ type: z.literal("present"), devices: z.array(radarDevice).max(50) }),
+  z.object({
+    type: z.literal("ringing"),
+    from: radarDevice,
+    code: z.string().regex(/^[0-9A-HJKMNP-TV-Z]{8}$/),
+  }),
+  z.object({
+    type: z.literal("ring-result"),
+    to: z.string(),
+    result: z.enum(["delivered", "accepted", "declined", "busy", "gone", "limited"]),
+  }),
+  z.object({ type: z.literal("ring-ended"), from: z.string() }),
+  z.object({
+    type: z.literal("error"),
+    code: z.enum(["bad-message", "discovery-off", "too-many-attempts"]),
+  }),
+]);
+
+export type PresenceMessage = z.infer<typeof presenceMessageSchema>;
+export type PresenceRequest =
+  | { type: "announce"; name: string; kind: z.infer<typeof deviceKind>; visible: boolean }
+  | { type: "ring"; to: string; code: string }
+  | { type: "answer-ring"; from: string; accept: boolean };
 
 export const serverMessageSchema = z.discriminatedUnion("type", [
   z.object({
@@ -82,7 +112,7 @@ const id = z.string().regex(/^[0-9a-f]{32}$/);
 const bytes = z.int().nonnegative();
 
 export const peerMessageSchema = z.discriminatedUnion("type", [
-  z.object({ type: z.literal("hello"), version: z.int() }),
+  z.object({ type: z.literal("hello"), version: z.int(), kind: deviceKind.optional() }),
   z.object({
     type: z.literal("offer"),
     id,

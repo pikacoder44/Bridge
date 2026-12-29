@@ -12,6 +12,11 @@ pub fn pairing_code() -> String {
         .collect()
 }
 
+/// Whether this could be a pairing code.
+pub fn is_code(code: &str) -> bool {
+    code.len() == CODE_LENGTH && code.bytes().all(|c| ALPHABET.contains(&c))
+}
+
 /// 128 random bits as hex, for member ids and resume tokens.
 pub fn random_id() -> String {
     format!("{:032x}", u128::from_be_bytes(rand::random()))

@@ -73,6 +73,10 @@
   --qr-paper: oklch(1 0 0);
   --qr-ink: oklch(0.2 0.02 235);
   --radius: 0.5rem;
+  /* The radar is dark in both themes. Lime belongs to it and is used nowhere else. */
+  --radar-surface: oklch(0.2 0.025 235);
+  --radar-text: oklch(0.96 0.008 225);
+  --radar-lime: oklch(0.88 0.21 128);
 }
 
 @media (prefers-color-scheme: dark) {
@@ -184,6 +188,30 @@
       attention 1.8s ease-in-out 320ms infinite;
   }
 
+  .radar {
+    --ring: var(--radar-lime);
+    background: var(--radar-surface);
+    color: var(--radar-text);
+  }
+  .radar-rings {
+    background: repeating-radial-gradient(
+      circle closest-side,
+      transparent 0 calc(25% - 1px),
+      color-mix(in oklch, var(--radar-lime) 25%, transparent) calc(25% - 1px) 25%
+    );
+  }
+  .radar-sweep {
+    background: conic-gradient(
+      transparent 0 290deg,
+      color-mix(in oklch, var(--radar-lime) 22%, transparent) 359deg,
+      var(--radar-lime) 360deg
+    );
+    animation: radar-turn 6s linear infinite;
+  }
+  .radar-arrive {
+    animation: swap 400ms var(--ease-out-soft) backwards;
+  }
+
   .enter {
     animation: enter 250ms var(--ease-out-soft) backwards;
   }
@@ -234,6 +262,11 @@
     box-shadow: 0 0 0 4px color-mix(in oklch, var(--incoming-primary) 45%, transparent);
   }
 }
+@keyframes radar-turn {
+  to {
+    rotate: 1turn;
+  }
+}
 @keyframes enter {
   from {
     opacity: 0;
@@ -282,5 +315,9 @@ body:has(textarea:focus, input:not([type="radio"]):focus) .incoming {
   *::after {
     animation: none !important;
     transition-duration: 0.01ms !important;
+  }
+  /* A still wedge would look like a stuck sweep. */
+  .radar-sweep {
+    display: none;
   }
 }

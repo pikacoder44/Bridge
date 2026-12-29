@@ -17,10 +17,11 @@ use tokio::{
 };
 
 use crate::{
-    AppState,
+    AppState, codes,
     errors::ErrorCode,
     limits::{Bucket, client_address},
-    protocol::{ClientMessage, ServerMessage, clean_name},
+    presence::scope_of,
+    protocol::{ClientMessage, DeviceKind, ServerMessage, clean_name},
     state::{Membership, QUEUE},
 };
 
@@ -65,6 +66,7 @@ pub async fn upgrade(
                 socket,
                 client,
                 membership: None,
+                present: None,
                 queued: None,
                 failed_joins: 0,
                 budget,
@@ -72,6 +74,9 @@ pub async fn upgrade(
             connection.run().await;
             if let Some(who) = &connection.membership {
                 connection.state.registry().disconnect(who);
+            }
+            if let Some(device) = &connection.present {
+                connection.state.presence().remove(device);
             }
             tracing::info!(id, "closed");
             drop((permit, held));
@@ -84,6 +89,8 @@ struct Connection {
     socket: WebSocket,
     client: Option<IpAddr>,
     membership: Option<Membership>,
+    /// This socket's id on the radar. A socket is either that or a session member.
+    present: Option<String>,
     queued: Option<mpsc::Receiver<ServerMessage>>,
     failed_joins: u32,
     budget: Bucket,
@@ -114,7 +121,9 @@ impl Connection {
                     None => ControlFlow::Break(()),
                 },
                 // Sockets that never take part would otherwise hold connections for free.
-                () = sleep_until(enter_by), if self.membership.is_none() => ControlFlow::Break(()),
+                () = sleep_until(enter_by), if self.membership.is_none() && self.present.is_none() => {
+                    ControlFlow::Break(())
+                }
                 _ = ping.tick() => {
                     if last_seen.elapsed() > silent_after {
                         ControlFlow::Break(())
@@ -136,7 +145,18 @@ impl Connection {
         let Ok(message) = serde_json::from_str::<ClientMessage>(text) else {
             return self.error(ErrorCode::BadMessage).await;
         };
+        if let Some(device) = self.present.clone() {
+            return self.on_radar(&device, message).await;
+        }
         let Some(who) = &self.membership else {
+            if let ClientMessage::Announce {
+                name,
+                kind,
+                visible,
+            } = message
+            {
+                return self.appear(name, kind, visible).await;
+            }
             return self.enter(message).await;
         };
         match message {
@@ -158,9 +178,69 @@ impl Connection {
             }
             ClientMessage::Create { .. }
             | ClientMessage::Join { .. }
-            | ClientMessage::Resume { .. } => return self.error(ErrorCode::BadMessage).await,
+            | ClientMessage::Resume { .. }
+            | ClientMessage::Announce { .. }
+            | ClientMessage::Ring { .. }
+            | ClientMessage::AnswerRing { .. } => return self.error(ErrorCode::BadMessage).await,
         }
         ControlFlow::Continue(())
+    }
+
+    /// The first `announce` of a socket turns it into a presence socket.
+    async fn appear(&mut self, name: String, kind: DeviceKind, visible: bool) -> ControlFlow<()> {
+        let Some(name) = clean_name(&name) else {
+            return self.error(ErrorCode::BadMessage).await;
+        };
+        let Some(scope) = scope_of(self.state.config.discovery, self.client) else {
+            return self.error(ErrorCode::DiscoveryOff).await;
+        };
+        let (sender, queued) = mpsc::channel(QUEUE);
+        let entered = self
+            .state
+            .presence()
+            .enter(scope, name, kind, visible, sender, self.client);
+        match entered {
+            Ok(device) => {
+                self.present = Some(device);
+                self.queued = Some(queued);
+                ControlFlow::Continue(())
+            }
+            Err(code) => self.error(code).await,
+        }
+    }
+
+    async fn on_radar(&mut self, device: &str, message: ClientMessage) -> ControlFlow<()> {
+        let refused = match message {
+            ClientMessage::Announce {
+                name,
+                kind,
+                visible,
+            } => match clean_name(&name) {
+                Some(name) => self
+                    .state
+                    .presence()
+                    .update(device, name, kind, visible)
+                    .err(),
+                None => Some(ErrorCode::BadMessage),
+            },
+            ClientMessage::Ring { to, code } if to.len() <= 64 && codes::is_code(&code) => {
+                if self.state.ring_attempts.allow(self.client) {
+                    self.state.presence().ring(device, to, code);
+                } else {
+                    self.state.presence().refuse(device, to);
+                }
+                None
+            }
+            ClientMessage::AnswerRing { from, accept } if from.len() <= 64 => {
+                self.state.presence().answer(device, from, accept);
+                None
+            }
+            _ => Some(ErrorCode::BadMessage),
+        };
+        match refused {
+            Some(code) => self.error(code).await,
+            None => ControlFlow::Continue(()),
+        }
     }
 
     /// The first successful message of a socket: create, join or resume.

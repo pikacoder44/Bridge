@@ -12,7 +12,7 @@ import { setSound, soundEnabled, subscribeSound } from "./sound";
 const ARM_MS = 400;
 
 /** False for a moment after `key` changes. */
-function useArmed(key: string | number) {
+export function useArmed(key: string | number) {
   const [armed, setArmed] = useState<string | number>();
   useEffect(() => {
     const timer = setTimeout(() => setArmed(key), ARM_MS);
@@ -23,27 +23,12 @@ function useArmed(key: string | number) {
 
 export const useSound = () => useSyncExternalStore(subscribeSound, soundEnabled, () => true);
 
-/** Files waiting for an answer. Stays at the top of the page, or of the open panel. */
-export function Incoming({
-  offers,
-  bridge,
-  peerName,
-  inDialog,
-}: {
-  inDialog: boolean;
-  offers: Transfer[];
-  bridge: Bridge;
-  peerName: (id: string) => string;
-}) {
-  const sound = useSound();
-  const [noticed, setNoticed] = useState<string>("");
-  // A save dialog opens once per click, so files that need one are accepted one by one.
-  const batch = offers.filter((t) => !needsDialog(t.size) && !isTooLarge(t.size));
-  const armed = useArmed(batch.length);
-  const ids = offers.map((t) => t.id).join(" ");
-
+/**
+ * For a card that stays at the top: gives focus a home when the card goes, and keeps what is
+ * tabbed to from hiding behind it.
+ */
+export function useCard(inDialog: boolean, shown: boolean) {
   const section = useRef<HTMLElement>(null);
-  const shown = offers.length > 0;
   // Stable, so it detaches only when the card really goes. Focus inside it must not be lost.
   const attach = useCallback((node: HTMLElement | null) => {
     if (!node) return;
@@ -72,6 +57,30 @@ export function Incoming({
       root.style.scrollPaddingTop = "";
     };
   }, [inDialog, shown]);
+
+  return [section, attach] as const;
+}
+
+/** Files waiting for an answer. Stays at the top of the page, or of the open panel. */
+export function Incoming({
+  offers,
+  bridge,
+  peerName,
+  inDialog,
+}: {
+  inDialog: boolean;
+  offers: Transfer[];
+  bridge: Bridge;
+  peerName: (id: string) => string;
+}) {
+  const sound = useSound();
+  const [noticed, setNoticed] = useState<string>("");
+  // A save dialog opens once per click, so files that need one are accepted one by one.
+  const batch = offers.filter((t) => !needsDialog(t.size) && !isTooLarge(t.size));
+  const armed = useArmed(batch.length);
+  const ids = offers.map((t) => t.id).join(" ");
+
+  const [section, attach] = useCard(inDialog, offers.length > 0);
 
   useEffect(() => {
     if (!ids) return;

@@ -4,6 +4,7 @@
 //   node scripts/run.mjs --start   production build (run `pnpm build` first)
 //   node scripts/run.mjs --https   behind Caddy with a self-signed certificate (needs Docker), for
 //                                  localhost and your network; add --start for the production build
+// The radar (BRIDGE_DISCOVERY) is on for development, --lan and --https, off for --start alone.
 import { spawn } from "node:child_process";
 import { existsSync } from "node:fs";
 import os from "node:os";
@@ -65,6 +66,10 @@ if (https) {
 } else {
   process.env.BRIDGE_ALLOWED_ORIGINS ||= `http://localhost:${port}`;
 }
+
+// Behind Caddy visitors can be told apart by network; otherwise the server is taken to be private.
+if (https) process.env.BRIDGE_DISCOVERY ||= "network";
+else if (lan || !start) process.env.BRIDGE_DISCOVERY ||= "server";
 
 const env = {
   ...process.env,

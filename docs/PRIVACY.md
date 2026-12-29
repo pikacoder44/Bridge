@@ -22,6 +22,10 @@ An operator who adds a STUN or TURN server, or a logging proxy, must add that to
 | SHA-256 of the whole file | never | TURN: encrypted | the one you send to |
 | Texts and links | never | TURN: encrypted | the one you send to, at once, with no accept step |
 | Device name (default such as "Chrome on Linux", or what you typed) | memory | no | every member of the session |
+| Radar: device name and type, only while "Visible on radar" is on | memory | no | not paired devices: **everyone in the same radar scope** |
+| Radar invitation, with the pairing code | memory, passed on | no | the invited device |
+| DTLS certificate fingerprint (a lasting identifier of this browser) | inside handshake messages in memory | TURN: in the DTLS handshake, encrypted or not depending on the DTLS version | yes, every member |
+| Trusted device list | never | never | never |
 | Browser User-Agent | in web page and socket requests; not stored or logged by Bridge | no | only as the default device name |
 | IP addresses | the connection itself, and inside handshake messages in memory | yes, from every device, even if the final route is direct | yes, through connection candidates |
 | Pairing code | memory | no | every member of the session |
@@ -77,9 +81,13 @@ A reverse proxy or hosting provider may keep its own access logs.
 | Where | What | Removed |
 | --- | --- | --- |
 | localStorage `bridge.name` | device name, only if you renamed the device | only by clearing site data |
+| localStorage `bridge.discoverable` | that "Visible on radar" is on | turning it off |
+| localStorage `bridge.trusted` | up to 100 trusted devices: certificate fingerprint, name, type, time | "Remove", or "Clear stored data" |
+| IndexedDB `bridge-identity` | this browser's certificate and private key (not exportable), valid one year | "Clear stored data", clearing site data, or renewal |
 | localStorage `bridge.sound` | whether the arrival sound is on; written only if you pressed the switch | only by clearing site data |
 | localStorage `bridge.history` | up to 100 entries: transfer id, direction, file name, size, other device's name, outcome (also declined, cancelled, failed), time. No texts | "Clear history", "Clear stored data", or pushed out by newer entries. No age limit |
 | sessionStorage `bridge.resume` | resume token | Leave, a new pairing, or closing the tab (a browser that restores tabs may restore it) |
+| sessionStorage `bridge.members` | per member id of this session: when it first connected, and whether you removed it from your list | The same as `bridge.resume` |
 | IndexedDB `bridge` | accepted, unfinished files: data in 1 MiB blocks, plus name, size, fingerprint, transfer id, sender's member id (random, new at each pairing), time | on completion, cancel or failure; "Clear stored data"; or the 24 h purge |
 | Page memory | texts (up to 200 per device), transfer list, received files held for "Save again" | Leave, a new pairing, or closing the page |
 
@@ -99,9 +107,20 @@ ends on its own, texts and received files stay until "Pair again" or the page cl
 
 **Clear history** removes the history list only.
 
-**Clear stored data** removes unfinished files and the history. It does not remove the device name,
+**Clear stored data** removes unfinished files, the history, the trusted devices and the certificate. It does not remove the device name,
 "Save again" copies, texts, the current session, or files you saved. It asks first, and warns that
 files being received will fail if any transfer is still moving.
+
+## The radar and the lasting identity
+
+- Visibility is off until you turn it on. While on, the browser keeps a second connection to the
+  server, also outside a session. In a session you are not listed, but still connected.
+- The server does not log names, codes or addresses from the radar. Declined pairs are held with the
+  inviter's address (when known) for 60 s.
+- The certificate is the same in every session, so the signalling server, past peers and possibly a
+  network observer (older DTLS sends certificates unencrypted) can recognise this browser again.
+  "Clear stored data" makes a new one. Reload other open tabs afterwards.
+- Unfinished files that were accepted unasked also record the sender's fingerprint.
 
 ## Third parties
 

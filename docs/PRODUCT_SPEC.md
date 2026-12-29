@@ -141,7 +141,7 @@ desktop layouts.
 | Save dialog dismissed | The offer stays; accept again |
 | Two files with the same name | Separate transfers; the browser numbers the downloads |
 | Folder chosen or dropped | Not supported; say to zip it |
-| Unwanted or lost device in the session | No remove action in the MVP: decline its offers, or everyone leaves and pairs again |
+| Unwanted or lost device in the session | Offline or unreachable: Remove takes it off this list only, until it reconnects. Connected: decline its offers, or everyone leaves and pairs again |
 | Code seen by a stranger | It admits one device only; the unexpected device is visible by name. Leave and start again |
 | Two tabs on one device | Separate members, each counting toward six. A duplicated tab takes over the original's session |
 | Different protocol versions | Connection ends with a message to reload both pages |

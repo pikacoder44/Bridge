@@ -5,16 +5,20 @@ import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "
 import { createPortal } from "react-dom";
 import { Button } from "@/components/ui/button";
 import { readCode } from "@/lib/protocol";
+import { choose, select, type Selection } from "@/lib/selection";
 import { BridgeSession, INITIAL } from "@/lib/session";
+import { isOpen } from "@/lib/transfer";
 import type { Device, Snapshot } from "@/lib/types";
 import { Brand } from "./brand";
 import { DeviceList, LINK } from "./devices";
 import { label, numberDevices, type Numbered } from "./format";
 import { Incoming } from "./incoming";
+import { Invited, sentWords, SentStatus } from "./invitations";
 import { IncomingHost } from "./incoming-slot";
 import { NameField } from "./name-field";
 import { Invite, Start } from "./pairing";
 import { Panels } from "./panels";
+import { Radar } from "./radar";
 import { SendPanel } from "./send";
 import { Span } from "./span";
 import { TextList } from "./texts";
@@ -22,6 +26,7 @@ import { isOffer, TransferList } from "./transfers";
 import { notifyArrivals } from "./sound";
 import { useWakeLock } from "./use-wake-lock";
 
+const NONE: Selection = { seen: 0 };
 const bridge = new BridgeSession();
 const subscribe = (listener: () => void) => bridge.subscribe(listener);
 const getSnapshot = () => bridge.getSnapshot();
@@ -30,8 +35,11 @@ const sendText = (peerId: string, body: string) => bridge.sendText(peerId, body)
 
 export function BridgeApp() {
   const snapshot = useSyncExternalStore(subscribe, getSnapshot, () => INITIAL);
-  const { phase, server, self, invite, transfers, texts, notice } = snapshot;
-  const [chosen, setChosen] = useState<string>();
+  const { phase, server, self, invite, transfers, texts, notice, radar } = snapshot;
+  const { received: ring, sent } = radar;
+  const [selection, setSelection] = useState<Selection>({ seen: 0 });
+  // An unsent message or an open file picker: moving to another device would lose it.
+  const [composing, setComposing] = useState(false);
   // The device count when "Add device" was pressed, so the code closes once someone joins.
   const [addingAt, setAddingAt] = useState<number>();
   const heading = useRef<HTMLHeadingElement>(null);
@@ -43,7 +51,16 @@ export function BridgeApp() {
   const numbered = numberDevices(inSession ? seen : {}, snapshot.devices);
   if (inSession && numbered !== seen) setSeen(numbered);
   const devices = snapshot.devices.map((d) => ({ ...d, name: label(numbered[d.id]) }));
-  const device = devices.find((d) => d.id === chosen) ?? devices[0];
+  const hold =
+    composing ||
+    transfers.some(
+      (t) =>
+        ["queued", "active", "resuming", "verifying"].includes(t.status) ||
+        (t.peerId === selection.id && isOpen(t)),
+    );
+  const selected = inSession ? select(selection, devices, hold) : NONE;
+  if (selected !== selection) setSelection(selected);
+  const device = devices.find((d) => d.id === selected.id);
   const adding = devices.length === 0 || addingAt === devices.length;
   const incoming = transfers.filter(isOffer);
   const others = transfers.filter((t) => !isOffer(t));
@@ -59,20 +76,38 @@ export function BridgeApp() {
   const slot = slots.at(-1);
 
   const received = texts.filter((t) => t.direction === "receive");
-  const arrivals = [...incoming, ...received].map((t) => t.id).join(" ");
+  const automatic = transfers.filter((t) => t.auto && t.direction === "receive");
+  const arrivals = [...incoming, ...automatic, ...received].map((t) => t.id).join(" ");
   useEffect(() => {
     if (arrivals) notifyArrivals(arrivals.split(" "));
   }, [arrivals]);
   const lastText = received.toSorted((a, b) => a.at - b.at).at(-1);
   const announcement = [
+    ring && `Invitation from ${ring.name} to connect.`,
+    automatic.length && `${automatic.length} files accepted automatically from trusted devices.`,
     incoming.length && `${incoming.length} incoming files, waiting for you to accept.`,
     // The count makes a second message from the same device a new announcement.
     lastText && `Text or link from ${peerName(lastText.peerId)}. ${received.length} received.`,
   ]
     .filter(Boolean)
     .join(" ");
-  const card = inSession && (
-    <Incoming offers={incoming} bridge={bridge} peerName={peerName} inDialog={slot !== undefined} />
+  const inDialog = slot !== undefined;
+  const card = (
+    <>
+      {ring && <Invited key={ring.id} from={ring} bridge={bridge} inDialog={inDialog} />}
+      {inSession && (
+        <Incoming offers={incoming} bridge={bridge} peerName={peerName} inDialog={inDialog} />
+      )}
+    </>
+  );
+  const radarPanel = (
+    <Radar
+      radar={radar}
+      connected={inSession ? devices : []}
+      inSession={inSession}
+      onVisible={(on) => bridge.setDiscoverable(on)}
+      onRing={(id) => bridge.ring(id)}
+    />
   );
 
   useWakeLock(transfers.some((t) => ["active", "resuming", "verifying"].includes(t.status)));
@@ -171,6 +206,11 @@ export function BridgeApp() {
                 {detail}
               </p>
             </div>
+            {/* Outside the phases: an invitation sent from home is followed into the session. */}
+            <p role="status" className="sr-only">
+              {sent && sentWords(sent)}
+            </p>
+            {sent && <SentStatus sent={sent} onDismiss={() => bridge.dismissInvitation()} />}
 
             {(phase.name === "idle" || phase.name === "creating" || phase.name === "joining") && (
               <>
@@ -185,9 +225,12 @@ export function BridgeApp() {
                   onJoin={(code) => bridge.join(code)}
                 />
                 {phase.name === "idle" ? (
-                  <div className="max-w-sm">
-                    <NameField name={self.name} onRename={(name) => bridge.rename(name)} />
-                  </div>
+                  <>
+                    <div className="max-w-sm">
+                      <NameField name={self.name} onRename={(name) => bridge.rename(name)} />
+                    </div>
+                    <div className="border-t pt-6">{radarPanel}</div>
+                  </>
                 ) : (
                   <Button variant="outline" className="self-start" onClick={leave}>
                     Cancel
@@ -204,8 +247,15 @@ export function BridgeApp() {
                       <DeviceList
                         devices={devices}
                         selected={device?.id}
-                        onSelect={setChosen}
+                        onSelect={(id) => {
+                          const picked = devices.find((d) => d.id === id);
+                          if (picked) setSelection(choose(selected, picked));
+                          setComposing(false);
+                        }}
                         onReconnect={(id) => bridge.reconnect(id)}
+                        onRemove={(id) => bridge.removeDevice(id)}
+                        onTrust={(id) => bridge.trust(id)}
+                        onRevoke={(id) => bridge.revokeTrust(id)}
                       />
                     )}
                     {devices.length > 0 && devices.length < 5 && (
@@ -222,7 +272,10 @@ export function BridgeApp() {
                       </Button>
                     )}
                     {adding && devices.length > 0 && (
-                      <Invite invite={invite} onNewCode={() => bridge.invite()} />
+                      <>
+                        <Invite invite={invite} onNewCode={() => bridge.invite()} />
+                        {radarPanel}
+                      </>
                     )}
                     <div className="order-last flex flex-col gap-4">
                       <NameField name={self.name} onRename={(name) => bridge.rename(name)} />
@@ -238,9 +291,13 @@ export function BridgeApp() {
                         device={device}
                         onFiles={offer}
                         onText={sendText}
+                        onComposing={setComposing}
                       />
                     ) : (
-                      <Invite invite={invite} onNewCode={() => bridge.invite()} />
+                      <>
+                        <Invite invite={invite} onNewCode={() => bridge.invite()} />
+                        {radarPanel}
+                      </>
                     )}
                     <TransferList transfers={others} bridge={bridge} peerName={peerName} />
                     <TextList texts={texts} peerName={peerName} />

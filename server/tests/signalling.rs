@@ -6,7 +6,7 @@ use axum::{
     body::Body,
     http::{Request, StatusCode},
 };
-use bridge_server::{Config, Limit, Rate, app};
+use bridge_server::{Config, Discovery, Limit, Rate, app};
 use futures_util::{SinkExt, StreamExt};
 use serde_json::{Value, json};
 use tokio::{net::TcpStream, time::sleep};
@@ -763,4 +763,357 @@ async fn sockets_per_client_are_limited() {
     while first.next().await.is_some() {}
     sleep(Duration::from_millis(100)).await;
     from("1.1.1.1").await.unwrap();
+}
+
+// Radar (docs/DISCOVERY_AND_TRUST.md)
+
+fn radar() -> Config {
+    Config {
+        discovery: Discovery::Server,
+        ..Config::default()
+    }
+}
+
+const CODE: &str = "ABCD2345";
+
+struct Seen {
+    socket: Socket,
+    /// The others on the radar, from the latest list.
+    devices: Value,
+}
+
+fn announcement(name: &str, visible: bool) -> Value {
+    json!({ "type": "announce", "name": name, "kind": "phone", "visible": visible })
+}
+
+async fn appear_on(mut socket: Socket, name: &str, visible: bool) -> Seen {
+    send(&mut socket, announcement(name, visible)).await;
+    let devices = expect(&mut socket, "present").await["devices"].clone();
+    Seen { socket, devices }
+}
+
+async fn appear(url: &str, name: &str, visible: bool) -> Seen {
+    appear_on(open(url).await, name, visible).await
+}
+
+fn names(devices: &Value) -> Vec<&str> {
+    let mut names: Vec<_> = devices
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|d| d["name"].as_str().unwrap())
+        .collect();
+    names.sort_unstable();
+    names
+}
+
+fn id_of(devices: &Value, name: &str) -> String {
+    let devices = devices.as_array().unwrap();
+    let device = devices.iter().find(|d| d["name"] == name).unwrap();
+    device["id"].as_str().unwrap().to_owned()
+}
+
+/// The next list this device receives.
+async fn listed(seen: &mut Seen) -> Value {
+    seen.devices = expect(&mut seen.socket, "present").await["devices"].clone();
+    seen.devices.clone()
+}
+
+/// Two visible devices and each other's id.
+async fn two(url: &str) -> (Seen, String, Seen, String) {
+    let mut a = appear(url, "A", true).await;
+    let b = appear(url, "B", true).await;
+    let b_id = id_of(&listed(&mut a).await, "B");
+    let a_id = id_of(&b.devices, "A");
+    (a, a_id, b, b_id)
+}
+
+async fn ring(seen: &mut Seen, to: &str) {
+    send(
+        &mut seen.socket,
+        json!({ "type": "ring", "to": to, "code": CODE }),
+    )
+    .await;
+}
+
+async fn result(seen: &mut Seen, to: &str, result: &str) {
+    assert_eq!(
+        receive(&mut seen.socket).await,
+        Some(json!({ "type": "ring-result", "to": to, "result": result }))
+    );
+}
+
+async fn answer(seen: &mut Seen, from: &str, accept: bool) {
+    send(
+        &mut seen.socket,
+        json!({ "type": "answer-ring", "from": from, "accept": accept }),
+    )
+    .await;
+}
+
+/// Nothing is queued: the next thing to arrive is the list asked for by announcing again.
+async fn quiet(seen: &mut Seen, name: &str, visible: bool) {
+    send(&mut seen.socket, announcement(name, visible)).await;
+    listed(seen).await;
+}
+
+#[tokio::test]
+async fn visible_devices_are_listed_and_leave_with_their_socket() {
+    let url = start(radar()).await;
+    let mut watcher = appear(&url, "Watcher", false).await;
+    let mut a = appear(&url, "A", true).await;
+    assert_eq!(a.devices, json!([]), "invisible devices are not listed");
+    let list = listed(&mut watcher).await;
+    assert_eq!(names(&list), ["A"]);
+    assert_eq!(list[0]["kind"], "phone");
+    assert_eq!(list[0]["id"].as_str().unwrap().len(), 32);
+
+    let b = appear(&url, "B", true).await;
+    assert_eq!(names(&b.devices), ["A"]);
+    assert_eq!(names(&listed(&mut watcher).await), ["A", "B"]);
+    assert_eq!(names(&listed(&mut a).await), ["B"]);
+
+    drop(b);
+    assert_eq!(names(&listed(&mut watcher).await), ["A"]);
+    send(&mut a.socket, announcement("A", false)).await;
+    assert_eq!(listed(&mut watcher).await, json!([]));
+}
+
+#[tokio::test]
+async fn discovery_is_off_by_default_and_apart_from_sessions() {
+    let url = server().await;
+    refused(&url, announcement("A", true), "discovery-off").await;
+
+    let url = start(radar()).await;
+    let mut host = create(&url).await;
+    send(&mut host.socket, announcement("A", true)).await;
+    expect_error(&mut host.socket, "bad-message").await;
+    let mut a = appear(&url, "A", true).await;
+    send(&mut a.socket, json!({ "type": "create", "name": "A" })).await;
+    expect_error(&mut a.socket, "bad-message").await;
+    refused(
+        &url,
+        json!({ "type": "ring", "to": "x", "code": CODE }),
+        "bad-message",
+    )
+    .await;
+    let mut b = appear(&url, "B", true).await;
+    send(
+        &mut b.socket,
+        json!({ "type": "ring", "to": "x", "code": "not a code" }),
+    )
+    .await;
+    expect_error(&mut b.socket, "bad-message").await;
+}
+
+#[tokio::test]
+async fn a_presence_socket_outlives_the_entry_deadline() {
+    let url = start(Config {
+        enter_within: Duration::from_millis(100),
+        ..radar()
+    })
+    .await;
+    let mut a = appear(&url, "A", true).await;
+    sleep(Duration::from_millis(300)).await;
+    quiet(&mut a, "A", true).await;
+}
+
+#[tokio::test]
+async fn networks_cannot_see_or_ring_each_other() {
+    let url = start(Config {
+        discovery: Discovery::Network,
+        trust_proxy: true,
+        ..Config::default()
+    })
+    .await;
+    let from = async |address: &'static str, name: &str| {
+        let socket = open_with(&url, "x-forwarded-for", address).await.unwrap();
+        appear_on(socket, name, true).await
+    };
+    let mut home = from("203.0.113.1", "Home").await;
+    let mut other = from("203.0.113.2", "Other").await;
+    assert_eq!(other.devices, json!([]));
+    let near = from("203.0.113.1", "Near").await;
+    assert_eq!(names(&near.devices), ["Home"]);
+    assert_eq!(names(&listed(&mut home).await), ["Near"]);
+
+    let lan = from("192.168.1.5", "Lan").await;
+    assert_eq!(lan.devices, json!([]));
+    assert_eq!(names(&from("10.0.0.9", "Lan2").await.devices), ["Lan"]);
+
+    // An id from elsewhere is answered exactly as one that does not exist.
+    let id = id_of(&near.devices, "Home");
+    for target in [id.as_str(), "0000"] {
+        ring(&mut other, target).await;
+        result(&mut other, target, "gone").await;
+    }
+    quiet(&mut home, "Home", true).await;
+
+    // No address, no neighbours.
+    refused(&url, announcement("A", true), "discovery-off").await;
+}
+
+#[tokio::test]
+async fn network_discovery_without_a_trusted_proxy_does_not_start() {
+    let output = std::process::Command::new(env!("CARGO_BIN_EXE_bridge-server"))
+        .env("BRIDGE_BIND", "127.0.0.1:0")
+        .env("BRIDGE_DISCOVERY", "network")
+        .env("BRIDGE_TRUST_PROXY", "false")
+        .output()
+        .unwrap();
+    assert!(!output.status.success());
+}
+
+#[tokio::test]
+async fn an_invitation_is_delivered_and_answered() {
+    let url = start(radar()).await;
+    let (mut a, a_id, mut b, b_id) = two(&url).await;
+    ring(&mut a, &b_id).await;
+    result(&mut a, &b_id, "delivered").await;
+    assert_eq!(
+        receive(&mut b.socket).await,
+        Some(json!({
+            "type": "ringing",
+            "from": { "id": a_id, "name": "A", "kind": "phone" },
+            "code": CODE,
+        }))
+    );
+
+    // A duplicate, someone else, and a second outgoing invitation.
+    ring(&mut a, &b_id).await;
+    result(&mut a, &b_id, "busy").await;
+    let mut c = appear(&url, "C", true).await;
+    let c_id = id_of(&listed(&mut a).await, "C");
+    listed(&mut b).await;
+    ring(&mut c, &b_id).await;
+    result(&mut c, &b_id, "busy").await;
+    ring(&mut a, &c_id).await;
+    result(&mut a, &c_id, "limited").await;
+
+    // Only the invited device can answer.
+    answer(&mut c, &a_id, true).await;
+    assert_eq!(expect(&mut c.socket, "ring-ended").await["from"], a_id);
+    answer(&mut b, &a_id, true).await;
+    result(&mut a, &b_id, "accepted").await;
+    answer(&mut b, &a_id, true).await;
+    expect(&mut b.socket, "ring-ended").await;
+}
+
+#[tokio::test]
+async fn a_decline_quiets_the_pair() {
+    let url = start(Config {
+        decline_cooldown: Duration::from_millis(300),
+        ..radar()
+    })
+    .await;
+    let (mut a, a_id, mut b, b_id) = two(&url).await;
+    ring(&mut a, &b_id).await;
+    result(&mut a, &b_id, "delivered").await;
+    expect(&mut b.socket, "ringing").await;
+    answer(&mut b, &a_id, false).await;
+    result(&mut a, &b_id, "declined").await;
+    ring(&mut a, &b_id).await;
+    result(&mut a, &b_id, "limited").await;
+    ring(&mut b, &a_id).await;
+    result(&mut b, &a_id, "limited").await;
+    sleep(Duration::from_millis(500)).await;
+    ring(&mut a, &b_id).await;
+    result(&mut a, &b_id, "delivered").await;
+}
+
+#[tokio::test]
+async fn reconnecting_does_not_undo_a_decline() {
+    let url = start(Config {
+        trust_proxy: true,
+        ..radar()
+    })
+    .await;
+    let from = |address| open_with(&url, "x-forwarded-for", address);
+    let mut b = appear_on(from("1.1.1.1").await.unwrap(), "B", true).await;
+    let mut a = appear_on(from("2.2.2.2").await.unwrap(), "A", true).await;
+    let (b_id, a_id) = (id_of(&a.devices, "B"), id_of(&listed(&mut b).await, "A"));
+    ring(&mut a, &b_id).await;
+    result(&mut a, &b_id, "delivered").await;
+    expect(&mut b.socket, "ringing").await;
+    answer(&mut b, &a_id, false).await;
+    result(&mut a, &b_id, "declined").await;
+    drop(a);
+    let mut again = appear_on(from("2.2.2.2").await.unwrap(), "A", true).await;
+    ring(&mut again, &b_id).await;
+    result(&mut again, &b_id, "limited").await;
+}
+
+#[tokio::test]
+async fn a_socket_cannot_flood_its_scope_with_changes() {
+    let url = start(radar()).await;
+    let mut a = appear(&url, "A", true).await;
+    for turn in 0..10 {
+        send(&mut a.socket, announcement(&format!("A{turn}"), true)).await;
+        listed(&mut a).await;
+    }
+    send(&mut a.socket, announcement("A", true)).await;
+    expect_error(&mut a.socket, "too-many-attempts").await;
+}
+
+#[tokio::test]
+async fn invitations_end_with_the_inviter_the_invited_or_time() {
+    let url = start(Config {
+        ring_ttl: Duration::from_millis(300),
+        ..radar()
+    })
+    .await;
+    let (mut a, a_id, mut b, b_id) = two(&url).await;
+    ring(&mut a, &b_id).await;
+    result(&mut a, &b_id, "delivered").await;
+    expect(&mut b.socket, "ringing").await;
+    assert_eq!(expect(&mut b.socket, "ring-ended").await["from"], a_id);
+
+    ring(&mut a, &b_id).await;
+    result(&mut a, &b_id, "delivered").await;
+    expect(&mut b.socket, "ringing").await;
+    drop(a);
+    assert_eq!(expect(&mut b.socket, "ring-ended").await["from"], a_id);
+    listed(&mut b).await;
+
+    let mut c = appear(&url, "C", false).await;
+    ring(&mut c, &b_id).await;
+    result(&mut c, &b_id, "delivered").await;
+    drop(b);
+    result(&mut c, &b_id, "gone").await;
+}
+
+#[tokio::test]
+async fn invitations_are_rate_limited_even_across_reconnects() {
+    let url = start(Config {
+        rings: Rate {
+            burst: 1,
+            per_second: 0.0,
+        },
+        ring_attempts: tiny(),
+        ..radar()
+    })
+    .await;
+    let mut a = appear(&url, "A", true).await;
+    for (target, outcome) in [("x", "gone"), ("y", "limited")] {
+        ring(&mut a, target).await;
+        result(&mut a, target, outcome).await;
+    }
+    // The address has used its two; a new socket does not help.
+    let mut again = appear(&url, "A", false).await;
+    ring(&mut again, "x").await;
+    result(&mut again, "x", "limited").await;
+}
+
+#[tokio::test]
+async fn one_scope_lists_at_most_fifty() {
+    let url = start(radar()).await;
+    let mut held = vec![];
+    for i in 0..50 {
+        held.push(appear(&url, &format!("D{i}"), true).await);
+    }
+    refused(&url, announcement("One more", true), "too-many-attempts").await;
+    let mut watcher = appear(&url, "Watcher", false).await;
+    assert_eq!(watcher.devices.as_array().unwrap().len(), 50);
+    send(&mut watcher.socket, announcement("Watcher", true)).await;
+    expect_error(&mut watcher.socket, "too-many-attempts").await;
 }

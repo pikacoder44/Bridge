@@ -427,6 +427,10 @@ impl Registry {
 
 /// How often [`Registry::sweep`] has to run to be roughly on time.
 pub fn sweep_every(config: &Config) -> Duration {
-    let shortest = config.code_ttl.min(config.grace).min(config.unjoined_grace);
+    let shortest = config
+        .code_ttl
+        .min(config.grace)
+        .min(config.unjoined_grace)
+        .min(config.ring_ttl);
     (shortest / 10).clamp(Duration::from_millis(10), Duration::from_secs(1))
 }

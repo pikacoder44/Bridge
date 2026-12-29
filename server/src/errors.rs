@@ -11,6 +11,7 @@ pub enum ErrorCode {
     PeerUnavailable,
     Expired,
     TooManyAttempts,
+    DiscoveryOff,
 }
 
 impl ErrorCode {

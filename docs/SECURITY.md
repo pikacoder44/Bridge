@@ -1,6 +1,7 @@
 # Security
 
-Threat model and review findings, current as of the overnight review of 2026-12-29.
+Threat model and review findings, current as of the review of the radar and trusted devices,
+2026-12-29.
 
 ## Threat model
 
@@ -13,6 +14,8 @@ Threat model and review findings, current as of the overnight review of 2026-12-
 | Signalling server, hostile or compromised | sit between two devices | the optional safety code |
 | Web server, hostile or compromised | change the code that runs | nothing |
 | Network observer | read transfers | DTLS |
+| Anyone who reaches the radar | list visible devices, invite them, pose under any name | off by default on each device and on `--start`, scopes, rate limits; an invitation is never accepted by itself |
+| Device posing as a trusted one | have its files saved unasked | the DTLS certificate (see below) |
 | Active attacker on the network | alter the page, then anything | HTTPS with a certificate the device trusts; nothing on plain HTTP |
 
 ## What protects a transfer
@@ -35,9 +38,71 @@ Threat model and review findings, current as of the overnight review of 2026-12-
   after `#` in links, so they do not reach web server logs.
 
 The safety code is 96 bits of SHA-256 over both DTLS fingerprints. Comparing it is optional and
-manual, and it is not shown if either description lists two different fingerprints. It also shows on
+manual, and it is not shown if either description lists two different fingerprints or writes a
+fingerprint line in any unusual way (H3). It also shows on
 plain-HTTP pages, where it proves little: an attacker who can replace the page can replace the code.
 Bridge does not scan files. Device names are self-reported.
+
+## Trusted devices
+
+A trusted device is its DTLS certificate fingerprint. The handshake proves it holds the key, which
+the browser will not export. The identity is used only when every remote description of that
+connection named exactly that one fingerprint, written the usual way. A file offer, including one
+that resumes an interrupted or reloaded transfer, is accepted unasked only if that identity is
+trusted at that moment. The list stays in the browser.
+
+What this does **not** protect against:
+
+- **Plain HTTP** (`pnpm dev:lan`). Someone on the network can alter the page: add themselves to the
+  trust list, skip every check, or use the certificate from a trusted device's own page.
+- **A compromised web server, browser extension or injected script**, for the same reasons.
+- **Trusting through a malicious signalling server.** If it sat between the devices when you chose
+  "Always accept", you trusted the attacker. Comparing the safety code first is the only check.
+- **A trusted device that turns hostile**, or is used by someone else. It can save any number of
+  files of up to 1 GB each, unasked, until you remove it. Downloads may be opened by the user, and
+  Bridge does not scan them.
+- **Texts and links** need no consent from anyone, trusted or not.
+- A transfer already moving when trust is removed continues until you cancel it.
+- The certificate lives one year. After renewal or "Clear stored data" the device must be trusted
+  again, and the old entry stays in other lists until removed. Other tabs that are already open
+  keep using the old certificate until reloaded.
+
+## Radar
+
+The server cannot check who a presence socket is: the `Origin` rule stops other websites, not
+scripts. What it limits: listing only what is visible in your scope, unknown and unlisted ids
+answered alike, one invitation per device at a time, rate limits per socket and per address, a
+60 s block after a decline, and a new pairing code after an invitation that was not accepted.
+
+Who is in your scope, by how you run it:
+
+| Command | Reachable by | Scope |
+| --- | --- | --- |
+| `pnpm dev` | this computer (both servers on loopback) | `server` |
+| `pnpm dev:lan` | the network, through Next on `0.0.0.0` | `server`: everyone who reaches it |
+| `pnpm dev:https`, `start:https` | the network, through Caddy | `network` |
+| `--start` alone | as configured | `off` |
+
+`BRIDGE_DISCOVERY` or `BRIDGE_BIND` in `.env` override this. A tunnel or port forward in front of
+`dev` or `dev:lan` shows the radar to everyone who finds it.
+
+What remains:
+
+- **`network` is only as good as `X-Forwarded-For`.** Without a proxy that overwrites or appends it,
+  anyone can name an address and see that network's devices. Behind a second proxy or CDN, everyone
+  may land in the second proxy's address, which is one list for all.
+- **A public address is not a household.** Carrier NAT, offices, schools and VPN exits put strangers
+  in one scope. All private addresses count as one group.
+- A socket that is not listed can still list and invite others.
+- Names are self-reported: an invitation can claim to be from your own phone. The server does not
+  check that the code in it leads to the sender's session, so accept only what you expect. Accepting
+  accepts no file, but texts and links then appear.
+- A stranger in scope can fill the 50 visible places, keep a device "busy" by inviting it again and
+  again, or ring it about once every 10 s after a burst of 10. Without trusted addresses the limits
+  are shared and reconnecting gets round the block after a decline. Turning visibility off ends it.
+- An invited device that ignores or accepts without joining holds a code that works until it is
+  replaced or expires. If the inviter leaves a session that others stay in, that code is not
+  replaced.
 
 ## Findings
 
@@ -54,6 +119,25 @@ Bridge does not scan files. Device names are self-reported.
 | L4 | Low | A hostile paired device could slow the page | Fixed, page rendering not measured |
 | L5 | Low | Development servers on the network | Open, avoid |
 | L6 | Low | Anyone can use the relay once it is public | Open |
+| H3 | High | Firefox: a second fingerprint line defeated the trusted identity and safety code | Fixed |
+| M4 | Medium | Revoked trust came back through a reloaded transfer, which also lost its mark | Fixed |
+| M5 | Medium | Name changes on the radar could be multiplied to every socket in a scope | Fixed |
+| L7 | Low | Reconnecting undid the block after a decline | Fixed when addresses are known |
+| L8 | Low | A spent code survived if the server was unreachable at that moment | Fixed |
+| L9 | Low | The trust question could stay open while the connection was replaced | Fixed |
+| L10 | Low | A full storage could bring a removed device back after a reload | Fixed |
+
+### H3. Hidden fingerprint lines: fixed
+
+Firefox reads `a= fingerprint:`, `a=<tab>fingerprint:`, `a =fingerprint:` and ` a=fingerprint:`,
+and connects if **any** listed certificate matches. The identity check saw only `a=fingerprint:`.
+A malicious signalling server could name a trusted device's fingerprint (it has seen it) on the
+normal line and its own on a hidden one: the victim then showed the trusted identity and a matching
+safety code while connected to the attacker, and saved its files unasked. Reproduced in Playwright
+Firefox 162. Now any line mentioning a fingerprint in another form voids identity and safety code
+(`web/lib/peer.ts`, `peer.test.ts`), checked against the same variants in Firefox and Chromium 161.
+Not checked in WebKit. This relies on reading the text the way a browser does: rerun the check when
+browsers change.
 
 ### H1. Safety code bypass: fixed
 

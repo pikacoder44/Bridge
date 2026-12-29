@@ -15,7 +15,7 @@ JSON control messages. Binary frames are file data.
 
 | Message | Sent by | Meaning |
 | --- | --- | --- |
-| `{type:"hello", version:2}` | both, first | A different version ends the connection with a clear message |
+| `{type:"hello", version:2, kind?}` | both, first | A different version ends the connection with a clear message. `kind`: `"phone"`, `"tablet"` or `"computer"`, for display only |
 | `{type:"offer", id, name, size, fingerprint}` | sender | File available. Sent again with the same `id` after a reconnect |
 | `{type:"accept", id, offset}` | receiver | Send from `offset` (0, or the resume point) |
 | `{type:"decline", id}` | receiver | |
@@ -32,7 +32,8 @@ JSON control messages. Binary frames are file data.
 
 - **Consent.** No bytes before `accept`. A re-offer of an `id` this device already accepted *from the
   same member* is accepted again automatically; a failed one at most 3 times, then the user decides.
-  Anything else needs the user. An offer the user never answered leaves no history entry.
+  A file from a trusted device is accepted unasked, at most once per `id`
+  ([DISCOVERY_AND_TRUST.md](DISCOVERY_AND_TRUST.md)). Anything else needs the user. An offer the user never answered leaves no history entry.
 - **Flow control.** At most 8 MiB unacknowledged per transfer. A receiver fails a transfer with
   more than 16 MiB unstored, counting each waiting frame as at least 1 KiB, and declines offers
   beyond 1000 open ones. A sender ignores an `ack` for more than it has sent.

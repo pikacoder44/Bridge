@@ -18,6 +18,14 @@ use crate::{
 /// of a relayed transfer.
 const TURN_CREDENTIAL_TTL: Duration = Duration::from_secs(6 * 60 * 60);
 
+/// Who sees whom on the radar (docs/DISCOVERY_AND_TRUST.md).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Discovery {
+    Off,
+    Server,
+    Network,
+}
+
 #[derive(Clone)]
 pub struct Config {
     pub bind: SocketAddr,
@@ -51,6 +59,15 @@ pub struct Config {
     pub attempts: Limit,
     pub ping_every: Duration,
     pub silent_after: Duration,
+    pub discovery: Discovery,
+    /// How long an invitation waits for an answer.
+    pub ring_ttl: Duration,
+    /// How long two devices cannot invite each other after a decline.
+    pub decline_cooldown: Duration,
+    /// Invitations one presence socket may send.
+    pub rings: Rate,
+    /// Invitations per client address, so that reconnecting does not reset the limit above.
+    pub ring_attempts: Limit,
 }
 
 impl Default for Config {
@@ -102,6 +119,23 @@ impl Default for Config {
             },
             ping_every: Duration::from_secs(25),
             silent_after: Duration::from_secs(60),
+            discovery: Discovery::Off,
+            ring_ttl: Duration::from_secs(60),
+            decline_cooldown: Duration::from_secs(60),
+            rings: Rate {
+                burst: 5,
+                per_second: 0.1,
+            },
+            ring_attempts: Limit {
+                client: Rate {
+                    burst: 10,
+                    per_second: 0.1,
+                },
+                global: Rate {
+                    burst: 100,
+                    per_second: 2.0,
+                },
+            },
         }
     }
 }
@@ -129,6 +163,21 @@ impl Config {
                 "false" => false,
                 _ => return Err(format!("BRIDGE_TRUST_PROXY must be true or false: {trust}")),
             };
+        }
+        if let Some(discovery) = var("BRIDGE_DISCOVERY") {
+            config.discovery = match discovery.trim() {
+                "off" => Discovery::Off,
+                "server" => Discovery::Server,
+                "network" => Discovery::Network,
+                _ => {
+                    return Err(format!(
+                        "BRIDGE_DISCOVERY must be off, server or network: {discovery}"
+                    ));
+                }
+            };
+        }
+        if config.discovery == Discovery::Network && !config.trust_proxy {
+            return Err("BRIDGE_DISCOVERY=network needs BRIDGE_TRUST_PROXY=true".into());
         }
         Ok(config)
     }

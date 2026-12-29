@@ -20,20 +20,35 @@ export class Peer {
   readonly startedAt = Date.now();
   /** True once the channel has opened. */
   opened = false;
-  /** True while an ICE restart has been tried and has not yet helped. */
-  restarted = false;
   #channel: RTCDataChannel;
   #closed = false;
+  /** Settles on close(). A closed connection's own pending promises never do. */
+  #gone!: () => void;
+  #whenClosed = new Promise<void>((resolve) => (this.#gone = resolve));
   #ice?: RTCIceTransport;
   /** Candidates found before our description went out; null once it has. */
   #held: Signal[] | null = [];
+  /** The other side's fingerprint; null once it cannot be relied on. */
+  #pinned?: string | null;
+  #certificates?: RTCCertificate[];
 
   constructor(
     readonly conn: string,
     iceServers: RTCIceServer[],
     private events: PeerEvents,
+    certificate?: RTCCertificate,
   ) {
-    const pc = (this.pc = new RTCPeerConnection({ iceServers }));
+    let pc;
+    try {
+      this.#certificates = certificate && [certificate];
+      pc = new RTCPeerConnection(this.#configuration(iceServers));
+    } catch (error) {
+      if (!certificate) throw error;
+      // A certificate this browser will not take: connect anyway, unrecognised.
+      this.#certificates = undefined;
+      pc = new RTCPeerConnection(this.#configuration(iceServers));
+    }
+    this.pc = pc;
     // Negotiated up front, so both sides hold the channel before any message can arrive.
     const channel = (this.#channel = pc.createDataChannel("bridge", { negotiated: true, id: 0 }));
     channel.binaryType = "arraybuffer";
@@ -73,29 +88,51 @@ export class Peer {
     return this.#channel.readyState === "open" && this.pc.connectionState === "connected";
   }
 
-  async offer(iceRestart = false) {
-    if (iceRestart) this.pc.restartIce();
-    await this.#describe();
+  /** Who the other side is, proven by the DTLS handshake. Only known on an open channel. */
+  get identity() {
+    return this.opened ? (this.#pinned ?? undefined) : undefined;
+  }
+
+  async offer() {
+    await Promise.race([this.#describe(), this.#whenClosed]);
   }
 
   /** Applies the other side's description, and answers if it was an offer. */
   async describe(description: RTCSessionDescriptionInit) {
+    // Every description received counts, also one that is then not applied.
+    this.#pin(description.sdp ?? "");
     // A late or repeated answer has nothing to apply to.
     if (description.type === "answer" && this.pc.signalingState !== "have-local-offer") return;
-    await this.pc.setRemoteDescription(description);
-    if (description.type === "offer") await this.#describe();
+    const apply = async () => {
+      await this.pc.setRemoteDescription(description);
+      if (description.type === "offer" && !this.#closed) await this.#describe();
+    };
+    await Promise.race([apply(), this.#whenClosed]);
   }
 
   async candidate(candidate: RTCIceCandidateInit) {
-    await this.pc.addIceCandidate(candidate);
+    await Promise.race([this.pc.addIceCandidate(candidate), this.#whenClosed]);
   }
 
   close() {
     this.#closed = true;
+    this.#gone();
     if (this.#ice) this.#ice.onselectedcandidatepairchange = null;
     this.pc.onicecandidate = this.pc.onconnectionstatechange = null;
     this.#channel.onopen = this.#channel.onclose = this.#channel.onmessage = null;
     this.pc.close();
+  }
+
+  #configuration(iceServers: RTCIceServer[]): RTCConfiguration {
+    const certificates = this.#certificates;
+    return certificates ? { iceServers, certificates } : { iceServers };
+  }
+
+  /** The first description decides. The live link may still use its certificate after a change. */
+  #pin(sdp: string) {
+    const found = identityOf(sdp);
+    if (this.#pinned === undefined) this.#pinned = found ?? null;
+    else if (found !== this.#pinned) this.#pinned = null;
   }
 
   async #describe() {
@@ -109,6 +146,28 @@ export class Peer {
     for (const signal of this.#held ?? []) this.events.signal(signal);
     this.#held = null;
   }
+}
+
+/**
+ * The one fingerprint a description names. Undefined if there are none, several distinct ones, or
+ * any line mentioning a fingerprint that is not written exactly the usual way: browsers parse SDP
+ * more loosely than a pattern does (Firefox honours "a= fingerprint:" and " a=fingerprint:"), so a
+ * line this does not fully understand could be the one the connection is checked against.
+ */
+function fingerprintOf(sdp: string): string | undefined {
+  const values = new Set<string>();
+  for (const line of sdp.split("\n")) {
+    if (!/fingerprint/i.test(line)) continue;
+    const value = /^a=fingerprint:(sha-[0-9]+ [0-9a-f:]+)$/i.exec(line.trimEnd())?.[1];
+    if (!value) return undefined;
+    values.add(value.toLowerCase());
+  }
+  return values.size === 1 ? [...values][0] : undefined;
+}
+
+/** The fingerprint as an identity: only a full SHA-256 one. */
+export function identityOf(sdp: string): string | undefined {
+  return /^sha-256 ((?:[0-9a-f]{2}:){31}[0-9a-f]{2})$/.exec(fingerprintOf(sdp) ?? "")?.[1];
 }
 
 type Stats = Record<string, unknown>;
@@ -137,14 +196,13 @@ export async function selectedPair(pc: RTCPeerConnection) {
  * page, which anyone on the network could have altered; the interface says so.
  */
 export async function safetyCodeFor(pc: RTCPeerConnection): Promise<string | undefined> {
-  // Exactly one distinct value per side: otherwise a decoy line could be hashed while WebRTC uses
-  // another, so no code is shown.
+  // Exactly one understood value per side: otherwise a decoy line could be hashed while WebRTC
+  // uses another, so no code is shown.
   const fingerprints: string[] = [];
   for (const description of [pc.localDescription, pc.remoteDescription]) {
-    const lines = description?.sdp.matchAll(/^a=fingerprint:(.+)$/gm) ?? [];
-    const values = new Set(Array.from(lines, (line) => line[1].trim().toLowerCase()));
-    if (values.size !== 1) return undefined;
-    fingerprints.push(...values);
+    const value = fingerprintOf(description?.sdp ?? "");
+    if (!value) return undefined;
+    fingerprints.push(value);
   }
   const text = new TextEncoder().encode(fingerprints.sort().join("\n"));
   const digest = sha256(text);

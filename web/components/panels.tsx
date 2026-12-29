@@ -1,12 +1,13 @@
 "use client";
 
 import { BellIcon, BellOffIcon, CircleHelpIcon, HistoryIcon, SettingsIcon } from "lucide-react";
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Dialog } from "@/components/ui/dialog";
-import type { Bridge, Diagnostics, HistoryEntry, Snapshot } from "@/lib/types";
+import type { Bridge, Diagnostics, HistoryEntry, Snapshot, TrustedDevice } from "@/lib/types";
 import { formatBytes } from "./format";
 import { useSound } from "./incoming";
+import { kindOf } from "./kinds";
 import { NameField } from "./name-field";
 import { setSound } from "./sound";
 
@@ -29,7 +30,7 @@ export function Panels({ snapshot, bridge }: { snapshot: Snapshot; bridge: Bridg
         })}
         onClear={bridge.clearHistory.bind(bridge)}
       />
-      <Settings name={snapshot.self.name} bridge={bridge} />
+      <Settings name={snapshot.self.name} trusted={snapshot.trusted} bridge={bridge} />
       <Help bridge={bridge} names={snapshot.devices.map((d) => d.name)} />
     </div>
   );
@@ -94,14 +95,79 @@ function History({ history, onClear }: { history: HistoryEntry[]; onClear: () =>
   );
 }
 
-function Settings({ name, bridge }: { name: string; bridge: Bridge }) {
+/** Enough of the fingerprint to tell two devices with one name apart. */
+const shortId = (id: string) =>
+  id
+    .replace(/^sha-256\s*/i, "")
+    .replace(/[^0-9a-z]/gi, "")
+    .slice(0, 8)
+    .toUpperCase()
+    .replace(/^(.{4})(?=.)/, "$1 ");
+
+function Trusted({
+  trusted,
+  onRemove,
+}: {
+  trusted: TrustedDevice[];
+  onRemove: (id: string) => void;
+}) {
+  const heading = useRef<HTMLHeadingElement>(null);
+  return (
+    <section aria-label="Trusted devices" className="flex flex-col gap-2">
+      <h3 ref={heading} tabIndex={-1} className="font-semibold outline-none">
+        Trusted devices
+      </h3>
+      {trusted.length === 0 ? (
+        <p className="text-muted-foreground">
+          No trusted devices. Connect to a device and turn on Always accept from this device.
+        </p>
+      ) : (
+        <ul className="divide-y border-y">
+          {trusted.map((device) => (
+            <li key={device.id} className="flex items-center justify-between gap-3 py-2">
+              <div className="min-w-0">
+                <p className="font-medium wrap-anywhere">{device.name}</p>
+                <p className="text-sm text-muted-foreground">
+                  {kindOf(device.kind)[0]}, trusted{" "}
+                  {new Date(device.trustedAt).toLocaleDateString([], { dateStyle: "medium" })}, ID{" "}
+                  <span className="font-mono whitespace-nowrap">{shortId(device.id)}</span>
+                </p>
+              </div>
+              <Button
+                variant="outline"
+                aria-label={`Remove ${device.name} from trusted devices, ID ${shortId(device.id)}`}
+                onClick={() => {
+                  // The row and its button go away; focus must not go with them.
+                  heading.current?.focus();
+                  onRemove(device.id);
+                }}
+              >
+                Remove
+              </Button>
+            </li>
+          ))}
+        </ul>
+      )}
+    </section>
+  );
+}
+
+function Settings({
+  name,
+  trusted,
+  bridge,
+}: {
+  name: string;
+  trusted: TrustedDevice[];
+  bridge: Bridge;
+}) {
   const [result, setResult] = useState("");
   function clear() {
     const moving = bridge.busy
       ? "Files are still moving. Clearing now makes files being received fail.\n\n"
       : "";
     const question =
-      "Delete the history and partly received files kept in this browser? Files you saved, Save again and your device name stay.";
+      "Delete the history, partly received files, trusted devices and this browser's identity? Files you saved, Save again and your device name stay.";
     if (!confirm(moving + question)) return;
     bridge
       .clearStoredData()
@@ -114,10 +180,12 @@ function Settings({ name, bridge }: { name: string; bridge: Bridge }) {
   return (
     <Dialog title="Settings" trigger={icon("Settings", SettingsIcon)} onOpen={() => setResult("")}>
       <NameField name={name} onRename={(next) => bridge.rename(next)} />
+      <Trusted trusted={trusted} onRemove={(id) => bridge.revokeTrust(id)} />
       <p className="text-muted-foreground">
-        Bridge keeps your device name, history and unfinished files in this browser. Clearing
-        removes the history and unfinished files. Your device name, files you saved and the Save
-        again buttons stay.
+        Bridge keeps your device name, history, unfinished files, trusted devices and an identity
+        for this browser. Clearing removes the history, unfinished files, trusted devices and this
+        identity, so devices that trusted this browser will ask again. Your device name, files you
+        saved and the Save again buttons stay.
       </p>
       <Button variant="destructive" className="self-start" onClick={clear}>
         Clear stored data

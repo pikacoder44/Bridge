@@ -11,7 +11,7 @@ import {
 } from "./protocol";
 import { blockSink, isTooLarge, needsDialog, openSink, type Sink } from "./sink";
 import { BLOCK_SIZE, claimed, idbStore, type PartialFile, type PartialStore } from "./store";
-import type { TextItem, Transfer, TransferStatus } from "./types";
+import type { TextItem, Transfer, TransferStatus, DeviceKind } from "./types";
 
 export type { TextItem, Transfer };
 
@@ -44,6 +44,11 @@ interface Options {
   /** The file is saved; the caller triggers the download if there is a url. */
   onReceived?(transfer: Transfer): void;
   onIncompatible?(): void;
+  /** Who is on the other end now, and whether their files need no click. */
+  sender?(): { identity?: string; trusted: boolean };
+  /** What this device is, told to the other one, and what that one is. */
+  kind?: DeviceKind;
+  onKind?(kind: DeviceKind): void;
   /** Test seams. `store: null` keeps everything in memory. */
   store?: PartialStore | null;
   open?: (name: string, size: number) => Promise<Sink | undefined>;
@@ -94,10 +99,13 @@ export class TransferEngine {
   #closed = false;
   #transfers = new Map<string, Transfer>();
   /** `acted`: the user answered this offer, so its outcome belongs in history. */
+  /** `auto`: the identity it was accepted from without a click. */
   #offers = new Map<
     string,
-    { fingerprint: string; accepted?: boolean; acted?: boolean; restarts?: number }
+    { fingerprint: string; accepted?: boolean; acted?: boolean; restarts?: number; auto?: string }
   >();
+  /** Ids accepted without a click, which never happens to the same one twice. */
+  #autoAccepted = new Set<string>();
   #outgoing = new Map<string, Outgoing>();
   #incoming = new Map<string, Incoming>();
   #texts = new Map<string, TextItem>();
@@ -118,7 +126,7 @@ export class TransferEngine {
     if (this.#link) this.detach();
     this.#link = link;
     this.#greeted = false;
-    this.#post({ type: "hello", version: PROTOCOL_VERSION });
+    this.#post({ type: "hello", version: PROTOCOL_VERSION, kind: this.#options.kind });
     for (const message of this.#owed.splice(0)) this.#post(message);
     for (const { id, direction, status } of [...this.#transfers.values()]) {
       if (direction !== "send" || status !== "paused") continue;
@@ -179,8 +187,10 @@ export class TransferEngine {
     const message = parse(peerMessageSchema, data);
     // The channel is ordered, so anything else first means a different version of Bridge.
     if (!this.#greeted || message?.type === "hello") {
-      if (message?.type === "hello" && message.version === PROTOCOL_VERSION) this.#greeted = true;
-      else {
+      if (message?.type === "hello" && message.version === PROTOCOL_VERSION) {
+        this.#greeted = true;
+        if (message.kind) this.#options.onKind?.(message.kind);
+      } else {
         this.close("The other device runs a different version of Bridge. Reload both pages.");
         this.#options.onIncompatible?.();
       }
@@ -398,6 +408,19 @@ export class TransferEngine {
       if (known.status === "done") return this.#post({ type: "done", id });
       if (known.status === "declined") return this.#post({ type: "decline", id });
       if (known.status === "cancelled") return this.#post({ type: "cancel", id });
+      // Accepted without a click: only the same, still trusted identity carries it on, and a
+      // failed one is not tried again unasked.
+      const now = offer.auto ? this.#options.sender?.() : undefined;
+      if (
+        offer.auto &&
+        (known.status === "failed" ||
+          (known.status === "paused" && !(now?.trusted && now.identity === offer.auto)))
+      ) {
+        this.#drop(id, true);
+        offer.auto = undefined;
+        offer.accepted = offer.acted = false;
+        this.#update(id, { auto: false });
+      }
       const held = this.#incoming.get(id);
       if (known.status === "paused" && held) return void this.#resume(held);
       if (known.status !== "paused" && known.status !== "failed") return;
@@ -420,24 +443,47 @@ export class TransferEngine {
     if (open >= MAX_OPEN_OFFERS) return this.#post({ type: "decline", id });
     this.#prune();
     const safe = safeName(name);
-    this.#offers.set(id, { fingerprint });
-    this.#add({ id, direction: "receive", name: safe, size });
+    const sender = this.#options.sender?.();
+    const auto =
+      sender?.trusted && !this.#autoAccepted.has(id) && !needsDialog(size) && !isTooLarge(size)
+        ? sender.identity
+        : undefined;
+    this.#offers.set(id, { fingerprint, auto });
+    this.#add({ id, direction: "receive", name: safe, size, ...(auto && { auto: true }) });
+    if (auto) {
+      this.#autoAccepted.add(id);
+      // A set keeps insertion order, so this forgets the oldest.
+      if (this.#autoAccepted.size > 5 * MAX_OPEN_OFFERS)
+        this.#autoAccepted.delete(this.#autoAccepted.values().next().value!);
+      return void this.accept(id);
+    }
 
     // Accepted before this page was reloaded, from the same member: no need to ask again.
     if (needsDialog(size)) return;
     void this.#store
       ?.list()
       .then((partials) => {
-        const match = partials.some(
+        // Asked again here: the link, or the trust, may have changed while storage was read.
+        const now = this.#options.sender?.();
+        const match = partials.find(
           (p) =>
             p.id === id &&
             p.peerId === this.#options.peerId &&
             p.fingerprint === fingerprint &&
             p.size === size &&
             p.name === safe &&
+            (!p.trustedAs || (now?.trusted && p.trustedAs === now.identity)) &&
             !claimed.has(p.key),
         );
-        if (match && !this.#closed) return this.accept(id);
+        const offer = this.#offers.get(id);
+        if (!match || !offer || this.#closed || !this.#find(id, "receive", "offered")) return;
+        if (match.trustedAs) {
+          // Still unasked: else the record loses its mark and anyone could continue it next time.
+          offer.auto = match.trustedAs;
+          this.#autoAccepted.add(id);
+          this.#update(id, { auto: true });
+        }
+        return this.accept(id);
       })
       .catch(() => {});
   }
@@ -489,7 +535,9 @@ export class TransferEngine {
       const key = found?.key ?? newId();
       claimed.add(key);
       const { peerId } = this.#options;
+      const trustedAs = this.#offers.get(incoming.id)?.auto;
       incoming.partial = { key, id: incoming.id, peerId, fingerprint, name, size, at: Date.now() };
+      if (trustedAs) incoming.partial.trustedAs = trustedAs;
       await store.put(incoming.partial);
       const stored = found ? Math.min(await store.blocks(key), Math.floor(size / BLOCK_SIZE)) : 0;
       for (let index = 0; index < stored && !incoming.dead; index++) {
@@ -717,7 +765,7 @@ export class TransferEngine {
     return transfer?.direction === direction && transfer.status === status ? transfer : undefined;
   }
 
-  #add(transfer: Pick<Transfer, "id" | "direction" | "name" | "size">) {
+  #add(transfer: Pick<Transfer, "id" | "direction" | "name" | "size" | "auto">) {
     this.#transfers.set(transfer.id, {
       ...transfer,
       peerId: this.#options.peerId,

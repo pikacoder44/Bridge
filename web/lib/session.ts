@@ -1,5 +1,7 @@
 // The session: the signalling socket, one WebRTC connection per other member, and what the UI sees.
-import { Peer, safetyCodeFor, selectedPair } from "./peer";
+import { currentCertificate, forgetIdentity, prepareCertificate } from "./identity";
+import { deviceKindOf, Nearby, OFF } from "./nearby";
+import { Peer, safetyCodeFor, selectedPair, type PeerEvents } from "./peer";
 import {
   parse,
   readCode,
@@ -19,9 +21,11 @@ import {
   storageAvailable,
 } from "./store";
 import { isOpen, TransferEngine } from "./transfer";
+import { clearTrusted, loadTrusted, saveTrusted, TRUSTED_KEY } from "./trust";
 import type {
   Bridge,
   Device,
+  DeviceKind,
   Diagnostics,
   HistoryEntry,
   LinkState,
@@ -29,8 +33,15 @@ import type {
   TextItem,
   Transfer,
 } from "./types";
+import { z } from "./zod";
 
 const TOKEN_KEY = "bridge.resume";
+/** Per member of this tab's session: when it connected, and whether the user removed it. */
+const MEMBERS_KEY = "bridge.members";
+const savedSchema = z.record(
+  z.string(),
+  z.object({ at: z.number().optional(), removed: z.boolean().optional() }),
+);
 const NAME_KEY = "bridge.name";
 const BACKOFF_MS = [500, 1000, 2000, 4000, 8000, 15000];
 const WELCOME_TIMEOUT_MS = 10_000;
@@ -69,6 +80,8 @@ export const INITIAL: Snapshot = {
   transfers: [],
   texts: [],
   history: [],
+  radar: OFF,
+  trusted: [],
 };
 
 interface Member {
@@ -76,6 +89,7 @@ interface Member {
   name: string;
   /** Whether the server has a socket for it. */
   online: boolean;
+  kind?: DeviceKind;
   /** No longer in the session. Kept so that its transfers stay listed. */
   gone: boolean;
   engine: TransferEngine;
@@ -89,6 +103,9 @@ interface Member {
   timer?: ReturnType<typeof setTimeout>;
   tries: number;
   wasConnected: boolean;
+  connectedAt?: number;
+  /** Removed from the list by the user. Still in the session, so it returns if it makes contact. */
+  hidden?: boolean;
   /** When the first attempt of the current trouble began. */
   downSince?: number;
   route?: "direct" | "relay";
@@ -104,6 +121,7 @@ export class BridgeSession implements Bridge {
   #listeners = new Set<() => void>();
   #started = false;
   #members = new Map<string, Member>();
+  #saved: z.infer<typeof savedSchema> = {};
   #iceServers: RTCIceServer[] = [];
   #socket?: WebSocket;
   /** True once the current socket has been welcomed. */
@@ -116,6 +134,12 @@ export class BridgeSession implements Bridge {
   #joining?: string;
   #renamed = false;
   #hiddenAt = 0;
+  #nearby = new Nearby({
+    snapshot: () => this.#snapshot,
+    change: (radar) => this.#set({ radar }),
+    create: () => this.create(),
+    invite: () => this.invite(),
+  });
 
   // Nothing here may touch a browser global: this also runs during server rendering.
 
@@ -188,12 +212,57 @@ export class BridgeSession implements Bridge {
     this.#publish();
   };
 
+  removeDevice = (peerId: string) => {
+    const member = this.#members.get(peerId);
+    if (!member || member.gone || member.hidden) return;
+    const link = this.#linkOf(member);
+    if (link !== "offline" && link !== "failed") return;
+    for (const { id } of member.transfers.filter(isOpen)) member.engine.cancel(id);
+    this.#discard(member);
+    member.hidden = true;
+    this.#remember(member);
+    this.#publish();
+  };
+
   offer = (peerId: string, files: Iterable<File>) => this.#members.get(peerId)?.engine.offer(files);
   sendText = (peerId: string, body: string) => this.#members.get(peerId)?.engine.sendText(body);
   accept = (id: string) => void this.#engineFor(id)?.accept(id);
   decline = (id: string) => this.#engineFor(id)?.decline(id);
   cancel = (id: string) => this.#engineFor(id)?.cancel(id);
   retry = (id: string) => this.#engineFor(id)?.retry(id);
+
+  setDiscoverable = (on: boolean) => {
+    this.#start();
+    this.#nearby.setVisible(on);
+  };
+
+  ring = (radarId: string) => this.#nearby.ring(radarId);
+
+  answerRing = (radarId: string, accept: boolean) => {
+    // join() would refuse; say so while the invitation is still there to be accepted.
+    if (accept && this.#snapshot.phase.name === "session" && this.#present().length)
+      return this.#set({ notice: "Leave the session first, then accept the invitation." });
+    const code = this.#nearby.answer(radarId, accept);
+    if (code) this.join(code);
+  };
+
+  dismissInvitation = () => this.#nearby.dismiss();
+
+  trust = (peerId: string) => {
+    const member = this.#members.get(peerId);
+    const id = member?.peer?.identity;
+    if (!member || member.gone || !id) return;
+    const { name, kind } = member;
+    const others = loadTrusted().filter((device) => device.id !== id);
+    this.#set({ trusted: saveTrusted([{ id, name, kind, trustedAt: Date.now() }, ...others]) });
+    this.#publish();
+  };
+
+  revokeTrust = (trustedId: string) => {
+    const others = loadTrusted().filter((device) => device.id !== trustedId);
+    this.#set({ trusted: saveTrusted(others) });
+    this.#publish();
+  };
 
   dismissNotice = () => this.#set({ notice: undefined });
 
@@ -203,7 +272,13 @@ export class BridgeSession implements Bridge {
   };
 
   clearStoredData = async () => {
+    // Trust first: it must go even if something else cannot be deleted.
+    clearTrusted();
+    this.#set({ trusted: [] });
+    this.#publish();
+    await forgetIdentity();
     await clearStoredData();
+    void prepareCertificate();
   };
 
   get busy() {
@@ -250,7 +325,10 @@ export class BridgeSession implements Bridge {
     if (this.#started || typeof window === "undefined") return;
     this.#started = true;
     const name = readName(read("localStorage", NAME_KEY) ?? "") ?? deviceName(navigator.userAgent);
-    this.#set({ self: { name } });
+    this.#set({ self: { name }, trusted: loadTrusted() });
+    void prepareCertificate();
+    this.#nearby.start();
+    window.addEventListener("storage", this.#onStorage);
     void (async () => this.#set({ history: await loadHistory() }))();
     void purgeStale();
     window.addEventListener("online", this.#onOnline);
@@ -259,13 +337,22 @@ export class BridgeSession implements Bridge {
     // A reload, or a tab the system threw away: take our place back.
     this.#token = read("sessionStorage", TOKEN_KEY);
     if (this.#token) {
+      this.#saved = parse(savedSchema, read("sessionStorage", MEMBERS_KEY) ?? "") ?? {};
       this.#set({ phase: { name: "joining" } });
       this.#reconnectSocket();
     }
   }
 
+  /** Another tab of this browser changed the list. */
+  #onStorage = ({ key }: StorageEvent) => {
+    if (key !== TRUSTED_KEY && key !== null) return;
+    this.#set({ trusted: loadTrusted() });
+    this.#publish();
+  };
+
   #onOnline = () => {
     this.#attempts = 0;
+    this.#nearby.wake(true);
     // A different network is a reason to try again what failed on the last one.
     for (const member of this.#present()) {
       if (member.incompatible) continue;
@@ -282,7 +369,8 @@ export class BridgeSession implements Bridge {
     }
     this.#attempts = 0;
     void purgeStale();
-    const stale = this.#hiddenAt && Date.now() - this.#hiddenAt > STALE_AFTER_MS;
+    const stale = !!this.#hiddenAt && Date.now() - this.#hiddenAt > STALE_AFTER_MS;
+    this.#nearby.wake(stale);
     if (!this.#welcomed || stale) this.#reconnectSocket();
     else
       for (const member of this.#present()) {
@@ -300,7 +388,15 @@ export class BridgeSession implements Bridge {
     const socket = new WebSocket(`${scheme}://${location.host}/ws`);
     this.#socket = socket;
     this.#welcomeTimer = setTimeout(() => this.#onSocketLost(), WELCOME_TIMEOUT_MS);
-    socket.onopen = () => socket.send(JSON.stringify(first));
+    const greet = () => {
+      if (socket === this.#socket) socket.send(JSON.stringify(first));
+    };
+    // The welcome starts connections, which need the certificate, so it is loaded first.
+    socket.onopen = () => {
+      const preparing = prepareCertificate();
+      if (preparing) void preparing.then(greet);
+      else greet();
+    };
     socket.onclose = () => this.#onSocketLost();
     socket.onmessage = ({ data }) => {
       if (socket !== this.#socket) return;
@@ -367,6 +463,7 @@ export class BridgeSession implements Bridge {
         const known = this.#members.get(message.peer.id);
         const cameBack = message.peer.online && !known?.online;
         const member = this.#upsert(message.peer);
+        if (known && cameBack) this.#restore(member);
         if (!member.online) {
           // Gone from the server and not answering: WebRTC would take 30 s to notice.
           if (member.peer && !member.peer.healthy) this.#discard(member);
@@ -386,10 +483,12 @@ export class BridgeSession implements Bridge {
       case "signal": {
         const member = this.#members.get(message.from);
         if (!member || member.gone) return;
+        this.#restore(member);
         member.queue = member.queue
           .then(() => this.#onSignal(member, message.data))
-          // The attempt timer replaces a connection that could not be set up.
-          .catch((error) => console.warn("Connection setup failed.", error));
+          // The attempt timer replaces a connection that could not be set up. Only the error's name
+          // is logged: a browser may quote the SDP or a candidate address in its message.
+          .catch((error) => console.warn("Connection setup failed.", (error as Error)?.name));
         return;
       }
       case "error":
@@ -426,7 +525,7 @@ export class BridgeSession implements Bridge {
 
     for (const peer of message.peers) {
       const member = this.#upsert(peer);
-      if (member.peer?.healthy) continue;
+      if (member.hidden || member.peer?.healthy) continue;
       member.tries = 0;
       // Someone who just joined is told about by the server, so they make the first offer.
       if (this.#offers(member) || resumed) this.#check(member);
@@ -491,20 +590,36 @@ export class BridgeSession implements Bridge {
     this.#attempts = 0;
     this.#iceServers = [];
     write("sessionStorage", TOKEN_KEY);
+    this.#saved = {};
+    write("sessionStorage", MEMBERS_KEY);
     for (const member of this.#members.values()) {
       if (!member.gone) this.#remove(member, reason);
       if (forget) member.engine.dispose();
     }
     if (!forget) return;
     this.#members.clear();
-    const { self, history } = this.#snapshot;
-    this.#snapshot = { ...INITIAL, self: { name: self.name }, history };
+    const { self, history, radar, trusted } = this.#snapshot;
+    this.#snapshot = { ...INITIAL, self: { name: self.name }, history, radar, trusted };
   }
 
   // Members and their connections
 
   #present() {
-    return [...this.#members.values()].filter((member) => !member.gone);
+    return [...this.#members.values()].filter((member) => !member.gone && !member.hidden);
+  }
+
+  #remember({ id, connectedAt, hidden }: Member) {
+    this.#saved[id] = { at: connectedAt, removed: hidden };
+    write("sessionStorage", MEMBERS_KEY, JSON.stringify(this.#saved));
+  }
+
+  /** A removed device that makes contact is listed again. */
+  #restore(member: Member) {
+    if (!member.hidden) return;
+    member.hidden = false;
+    member.tries = 0;
+    member.failure = member.downSince = undefined;
+    this.#remember(member);
   }
 
   /** The member with the smaller id makes the offers. */
@@ -525,6 +640,8 @@ export class BridgeSession implements Bridge {
       queue: Promise.resolve(),
       tries: 0,
       wasConnected: false,
+      connectedAt: this.#saved[id]?.at,
+      hidden: this.#saved[id]?.removed,
       engine: new TransferEngine({
         peerId: id,
         onChange: (transfers, texts) => {
@@ -534,6 +651,17 @@ export class BridgeSession implements Bridge {
         },
         onSettled: (transfer) => void this.#record(member, transfer),
         onReceived: download,
+        sender: () => {
+          const identity = member.peer?.identity;
+          // Read at the moment of the offer, so that revoking counts at once.
+          const trusted = loadTrusted().some((device) => device.id === identity);
+          return { identity, trusted };
+        },
+        kind: deviceKindOf(navigator.userAgent, navigator.maxTouchPoints),
+        onKind: (kind) => {
+          member.kind = kind;
+          this.#publish();
+        },
         onIncompatible: () => {
           member.incompatible = true;
           member.failure = "The other device runs a different version of Bridge. Reload both.";
@@ -572,7 +700,8 @@ export class BridgeSession implements Bridge {
   /** Works on a member that is not connected: the offerer connects, the other side asks for it. */
   #check(member: Member) {
     clearTimeout(member.timer);
-    if (member.gone || member.failure || !member.online || member.peer?.healthy) return;
+    if (member.gone || member.hidden || member.failure || !member.online || member.peer?.healthy)
+      return;
     // Without the server nothing can be exchanged; the next welcome comes back here.
     if (!this.#welcomed) return;
     member.downSince ??= Date.now();
@@ -582,31 +711,31 @@ export class BridgeSession implements Bridge {
         "Could not connect. The networks may block it. Try the same Wi-Fi, then reconnect.";
       return this.#publish();
     }
-    const { peer } = member;
-    if (!this.#offers(member)) {
-      this.#signal(member, { restart: true });
-    } else if (peer?.opened && !peer.restarted && peer.pc.signalingState === "stable") {
-      peer.restarted = true;
-      peer.pc.setConfiguration({ iceServers: this.#iceServers });
-      peer.offer(true).catch((error) => console.warn("ICE restart failed.", error));
-    } else {
-      this.#offer(member);
-    }
+    // Always a new connection, never an ICE restart: after one, a channel can carry nothing while
+    // both ends still report "connected" (seen with Chromium offering to Firefox).
+    if (this.#offers(member)) this.#offer(member);
+    else this.#askForOffer(member);
     this.#arm(member, ATTEMPT_MS);
     this.#publish();
+  }
+
+  /** Drops our end at once, so that nothing more is sent into it, and asks for a new one. */
+  #askForOffer(member: Member) {
+    if (this.#send({ type: "signal", to: member.id, data: { restart: true, conn: member.conn } }))
+      this.#discard(member);
   }
 
   #offer(member: Member) {
     this.#connect(member, newId())
       .offer()
-      .catch((error) => console.warn("Connection setup failed.", error));
+      .catch((error) => console.warn("Connection setup failed.", (error as Error)?.name));
   }
 
   #connect(member: Member, conn: string) {
     this.#discard(member);
     member.conn = conn;
     const current = () => member.peer === peer;
-    const peer: Peer = new Peer(conn, this.#iceServers, {
+    const events: PeerEvents = {
       signal: (data) => {
         if (current()) this.#signal(member, data);
       },
@@ -624,7 +753,8 @@ export class BridgeSession implements Bridge {
       change: () => {
         if (current()) this.#onPeerChange(member);
       },
-    });
+    };
+    const peer: Peer = new Peer(conn, this.#iceServers, events, currentCertificate());
     member.peer = peer;
     return peer;
   }
@@ -649,9 +779,12 @@ export class BridgeSession implements Bridge {
       clearTimeout(member.timer);
       member.tries = 0;
       member.wasConnected = true;
+      if (member.connectedAt === undefined) {
+        member.connectedAt = Date.now();
+        this.#remember(member);
+      }
       member.downSince = undefined;
       member.failure = undefined;
-      peer.restarted = false;
       void this.#inspect(member, peer);
     } else if (connectionState === "failed" && !this.#token) {
       return this.#onLost(member);
@@ -661,7 +794,7 @@ export class BridgeSession implements Bridge {
         this.#publish();
         return this.#check(member);
       }
-      // The other side waits longer, to let the offerer's ICE restart work first.
+      // The other side waits longer, so that the offerer's replacement usually arrives first.
       else this.#arm(member, DISCONNECT_GRACE_MS * (this.#offers(member) ? 1 : 2));
     }
     this.#publish();
@@ -703,9 +836,10 @@ export class BridgeSession implements Bridge {
     if (member.gone || member.incompatible) return;
     if ("restart" in signal) {
       const { peer } = member;
-      // Already on it: an attempt that just started answers this request.
-      if (!this.#offers(member) || (peer && !peer.opened && Date.now() - peer.startedAt < 3000))
-        return;
+      // Already on it: an attempt that just started answers this request, and so does any attempt
+      // made since the one the request is about.
+      if (!this.#offers(member) || (peer && signal.conn && signal.conn !== peer.conn)) return;
+      if (peer && !peer.opened && Date.now() - peer.startedAt < 3000) return;
       member.failure = undefined;
       this.#offer(member);
       this.#arm(member, ATTEMPT_MS);
@@ -717,19 +851,23 @@ export class BridgeSession implements Bridge {
     }
     const { conn, description } = signal;
     if (description.type === "answer") {
-      if (member.peer?.conn === conn) await member.peer.describe(description);
+      if (member.peer?.conn === conn) {
+        await member.peer.describe(description);
+        // A changed fingerprint takes the identity away.
+        this.#publish();
+      }
       return;
     }
     if (this.#offers(member)) return;
-    // An ICE restart of a connection we already threw away cannot work.
-    if (!member.peer && member.conn === conn) return this.#signal(member, { restart: true });
+    // A late offer for an attempt that was given up on must not bring it back.
+    if (!member.peer && member.conn === conn) return;
+    // A repeated description is still applied: a changed fingerprint has to take the identity away.
     const peer = member.peer?.conn === conn ? member.peer : this.#connect(member, conn);
-    // An ICE restart must use the relay credentials of the latest welcome.
-    peer.pc.setConfiguration({ iceServers: this.#iceServers });
     member.failure = undefined;
     this.#arm(member, ATTEMPT_MS);
     this.#publish();
     await peer.describe(description);
+    this.#publish();
   }
 
   // What the UI sees
@@ -763,10 +901,16 @@ export class BridgeSession implements Bridge {
     const members = [...this.#members.values()];
     const devices = this.#present().map((member): Device => {
       const link = this.#linkOf(member);
+      const identity = member.peer?.identity;
+      const trustedId = this.#snapshot.trusted.find((device) => device.id === identity)?.id;
       return {
         id: member.id,
         name: member.name,
+        kind: member.kind,
+        trust: !identity ? "unavailable" : trustedId ? "trusted" : "untrusted",
+        ...(trustedId && { trustedId }),
         link,
+        connectedAt: member.connectedAt,
         safetyCode: member.safetyCode,
         problem:
           member.failure ??
@@ -788,6 +932,8 @@ export class BridgeSession implements Bridge {
   #set(change: Partial<Snapshot>) {
     this.#snapshot = { ...this.#snapshot, ...change };
     for (const listener of this.#listeners) listener();
+    // What the radar announces and invites with.
+    if ("phase" in change || "self" in change || "invite" in change) this.#nearby.sync();
   }
 }
 

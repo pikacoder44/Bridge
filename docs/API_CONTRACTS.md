@@ -66,12 +66,28 @@ bidi characters; the server rejects others with `bad-message`.
 
 `data` (validated by the receiving browser):
 `{conn, description:{type,sdp}}`, `{conn, candidate:{candidate,sdpMid,sdpMLineIndex,usernameFragment}}`
-or `{restart:true}`. `conn` is a random id of one connection attempt. The member with the
+or `{restart:true, conn?}`. `conn` is a random id of one connection attempt. The member with the
 lexicographically smaller `peerId` makes offers and new `conn` ids; the other sends `restart` to
-ask for one. Signals for an old `conn` are ignored.
+ask for one, naming the attempt it gave up on. Signals for an old `conn` are ignored, including a
+`restart` naming an attempt that has already been replaced. A failed or interrupted connection is
+replaced by a new one; there is no ICE restart, and one `conn` has exactly one offer.
 
 The server pings every 25 s and drops a socket silent for 60 s. Codes: browsers read `O` as `0`,
 `I`/`L` as `1`. Pairing links are `<origin>/#<code>`.
+
+## Radar (presence socket)
+
+A second socket to `/ws`, whose first message is `announce`. Rules, scopes and limits:
+[DISCOVERY_AND_TRUST.md](DISCOVERY_AND_TRUST.md).
+
+| From browser | From server |
+| --- | --- |
+| `{type:"announce", name, kind, visible}` | `{type:"present", devices:[{id,name,kind}]}` |
+| `{type:"ring", to, code}` | `{type:"ringing", from:{id,name,kind}, code}` |
+| `{type:"answer-ring", from, accept}` | `{type:"ring-result", to, result}`, `{type:"ring-ended", from}` |
+
+Errors on it: `discovery-off` (open), `too-many-attempts` and `bad-message` (close). It cannot send
+the session messages above, and a session socket cannot send these.
 
 ## Device to device
 

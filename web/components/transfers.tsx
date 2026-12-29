@@ -15,7 +15,9 @@ import type { Bridge, Transfer } from "@/lib/types";
 import { cn } from "@/lib/utils";
 import { formatBytes, formatDuration, rateOf, type Sample } from "./format";
 
-export const isOffer = (t: Transfer) => t.direction === "receive" && t.status === "offered";
+/** A request that needs an answer. Files from a trusted device are accepted already. */
+export const isOffer = (t: Transfer) =>
+  t.direction === "receive" && t.status === "offered" && !t.auto;
 
 export function TransferList({
   transfers,
@@ -34,7 +36,8 @@ export function TransferList({
       </h2>
       {transfers.length === 0 ? (
         <p className="text-muted-foreground">
-          No files yet. What you send and receive shows here, and incoming files ask you first.
+          No files yet. What you send and receive shows here, and incoming files ask you first
+          unless you trust the sender.
         </p>
       ) : (
         <ul className="divide-y border-t">
@@ -117,6 +120,11 @@ function Row({ transfer, bridge, peer }: { transfer: Transfer; bridge: Bridge; p
             <p className="text-sm wrap-anywhere text-muted-foreground">
               {direction === "send" ? "To" : "From"} {peer}
             </p>
+            {transfer.auto && direction === "receive" && (
+              <p className="text-sm text-muted-foreground">
+                Accepted automatically because this device is trusted.
+              </p>
+            )}
           </div>
         </div>
         <div className="flex gap-2 empty:hidden">

@@ -127,7 +127,9 @@ test.afterEach(async ({}, info) => {
 const button = (page: Page, name: string | RegExp) =>
   page.getByRole("button", { name, exact: typeof name === "string" });
 const row = (page: Page, name: string) => page.getByTestId("transfer").filter({ hasText: name });
-const member = (page: Page, name: string) => page.getByTestId("device").filter({ hasText: name });
+// By the name itself: a safety code is hex, and can contain a name such as "bea".
+const member = (page: Page, name: string) =>
+  page.getByTestId("device").filter({ has: page.getByText(name, { exact: true }) });
 const alert = (page: Page) => page.getByRole("main").getByRole("alert");
 const connected = (page: Page) =>
   expect(page.getByRole("heading", { level: 1 })).toHaveText(/^Connected to /);
@@ -834,6 +836,9 @@ test("requests can be answered from the keyboard without losing focus", async ({
   await button(host, "Add device").click();
   await join(third, (await host.getByTestId("code").textContent())!);
   await expect(third.getByTestId("device")).toHaveCount(2);
+  // Only once Cy is connected: a connection made after the choice would take over.
+  await expect(member(host, "Cy")).toContainText(/Connected/);
+  await member(host, "Bea").getByRole("radio").check();
   await choose(host, { name: "from-ada.txt", buffer: randomBytes(3) });
   await member(third, "Bea").getByRole("radio").check();
   await member(guest, "Cy").getByRole("radio").check();
@@ -858,4 +863,88 @@ test("requests can be answered from the keyboard without losing focus", async ({
   await expect(card).toHaveCount(0);
   await expect(guest.getByRole("heading", { level: 1 })).toBeFocused();
   await expect(row(host, "from-ada.txt")).toContainText("delivered");
+});
+
+/** Whose row is the "Send to" choice. */
+const chosen = (page: Page, name: string) => member(page, name).getByRole("radio");
+
+test("the newest connection is selected, by hand or through a refresh", async ({
+  host,
+  guest,
+  device,
+}) => {
+  await pair(host, guest);
+  await expect(chosen(host, "Bea")).toBeChecked();
+  const third = await device("Cy");
+  await button(host, "Add device").click();
+  await join(third, (await host.getByTestId("code").textContent())!);
+  await expect(chosen(host, "Cy")).toBeChecked();
+
+  // The user's own choice stands, until the page is loaded again.
+  await chosen(host, "Bea").check();
+  await expect(chosen(host, "Bea")).toBeChecked();
+  await host.reload();
+  await expect(member(host, "Bea")).toContainText(/Connected/);
+  await expect(member(host, "Cy")).toContainText(/Connected/);
+  await expect(chosen(host, "Cy")).toBeChecked();
+
+  // The selected one goes: the newest of those left.
+  await third.close();
+  await expect(member(host, "Cy")).toContainText("Offline", { timeout: 30_000 });
+  await expect(chosen(host, "Bea")).toBeChecked();
+});
+
+test("an unsent message is not moved to a device that has just arrived", async ({
+  host,
+  guest,
+  device,
+}) => {
+  await pair(host, guest);
+  await host.getByLabel("Text or link").fill("half written");
+  const third = await device("Cy");
+  await button(host, "Add device").click();
+  await join(third, (await host.getByTestId("code").textContent())!);
+  await expect(member(host, "Cy")).toContainText(/Connected/);
+  await expect(chosen(host, "Bea")).toBeChecked();
+  await expect(host.getByLabel("Text or link")).toHaveValue("half written");
+});
+
+test("a disconnected device can be removed, and its trust stays", async ({
+  host,
+  guest,
+  device,
+}) => {
+  await pair(host, guest);
+  const third = await device("Cy");
+  await button(host, "Add device").click();
+  await join(third, (await host.getByTestId("code").textContent())!);
+  await expect(member(host, "Cy")).toContainText(/Connected/);
+  await expect(button(host, "Remove Cy")).toHaveCount(0);
+  await member(host, "Cy")
+    .getByRole("switch", { name: /Always accept/ })
+    .click();
+  await host
+    .getByRole("alertdialog")
+    .getByRole("button", { name: "Always accept", exact: true })
+    .click();
+
+  await third.close();
+  await expect(member(host, "Cy")).toContainText("Offline", { timeout: 30_000 });
+  await expect(button(host, "Remove Bea")).toHaveCount(0);
+
+  await button(host, "Remove Cy").click();
+  const question = host.getByRole("alertdialog", { name: "Remove Cy?" });
+  await question.getByRole("button", { name: "Cancel", exact: true }).click();
+  await expect(member(host, "Cy")).toHaveCount(1);
+
+  await button(host, "Remove Cy").click();
+  await question.getByRole("button", { name: "Remove", exact: true }).click();
+  await expect(member(host, "Cy")).toHaveCount(0);
+  await expect(chosen(host, "Bea")).toBeChecked();
+
+  await host.reload();
+  await expect(member(host, "Bea")).toContainText(/Connected/);
+  await expect(member(host, "Cy")).toHaveCount(0);
+  await button(host, "Settings").click();
+  await expect(host.getByRole("region", { name: "Trusted devices" })).toContainText("Cy");
 });

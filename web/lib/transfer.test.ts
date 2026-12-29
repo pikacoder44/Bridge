@@ -695,3 +695,31 @@ test("a large file, with throughput", { timeout: 120_000 }, async () => {
     `${size / MB} MiB in ${seconds.toFixed(2)} s: ${(size / MB / seconds).toFixed(0)} MiB/s`,
   );
 });
+
+test.each([
+  ["idA", true, 1],
+  ["idA", false, 0], // Revoked before the reload.
+  ["idB", false, 0],
+  [undefined, false, 0],
+])(
+  "after a reload, %s (trusted: %s) continues idA's file %i time(s)",
+  async (identity, trusted, times) => {
+    await idbStore.clear();
+    const id = "a".repeat(32);
+    const offer = { id, name: "f.bin", size: 10, fingerprint: "0".repeat(64) };
+    await idbStore.put({ ...offer, key: "k", peerId: "p", at: Date.now(), trustedAs: "idA" });
+    const sent: string[] = [];
+    const engine = new TransferEngine({
+      peerId: "p",
+      onChange: () => {},
+      sender: () => ({ identity, trusted }),
+    });
+    engine.attach({ send: (data) => void sent.push(String(data)), maxMessageSize: 1024 });
+    engine.receive(JSON.stringify({ type: "hello", version: 2 }));
+    engine.receive(JSON.stringify({ type: "offer", ...offer }));
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    expect(sent.filter((data) => data.includes('"accept"'))).toHaveLength(times);
+    // It stays marked, so a second reload cannot hand it to someone else.
+    expect((await idbStore.list())[0].trustedAs).toBe("idA");
+  },
+);

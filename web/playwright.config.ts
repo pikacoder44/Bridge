@@ -14,6 +14,8 @@ export default defineConfig({
     ? undefined
     : {
         command: "node ../scripts/run.mjs --start",
+        // The radar tests need discovery, which a plain production start leaves off.
+        env: { BRIDGE_DISCOVERY: process.env.BRIDGE_DISCOVERY || "server" },
         url: "http://localhost:3000/health",
         reuseExistingServer: !process.env.CI,
         timeout: 120_000,

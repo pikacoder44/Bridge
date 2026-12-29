@@ -15,13 +15,64 @@ pub const MAX_NAME_CHARS: usize = 40;
     rename_all_fields = "camelCase"
 )]
 pub enum ClientMessage {
-    Create { name: String },
-    Join { code: String, name: String },
-    Resume { resume_token: String },
+    Create {
+        name: String,
+    },
+    Join {
+        code: String,
+        name: String,
+    },
+    Resume {
+        resume_token: String,
+    },
     Invite,
-    Rename { name: String },
-    Signal { to: String, data: Value },
+    Rename {
+        name: String,
+    },
+    Signal {
+        to: String,
+        data: Value,
+    },
     Leave,
+    Announce {
+        name: String,
+        kind: DeviceKind,
+        visible: bool,
+    },
+    Ring {
+        to: String,
+        code: String,
+    },
+    AnswerRing {
+        from: String,
+        accept: bool,
+    },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum DeviceKind {
+    Phone,
+    Tablet,
+    Computer,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct RadarDevice {
+    pub id: String,
+    pub name: String,
+    pub kind: DeviceKind,
+}
+
+#[derive(Debug, Clone, Copy, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum RingResult {
+    Delivered,
+    Accepted,
+    Declined,
+    Busy,
+    Gone,
+    Limited,
 }
 
 #[derive(Debug, Serialize)]
@@ -56,6 +107,20 @@ pub enum ServerMessage {
     },
     Error {
         code: ErrorCode,
+    },
+    Present {
+        devices: Vec<RadarDevice>,
+    },
+    Ringing {
+        from: RadarDevice,
+        code: String,
+    },
+    RingResult {
+        to: String,
+        result: RingResult,
+    },
+    RingEnded {
+        from: String,
     },
 }
 

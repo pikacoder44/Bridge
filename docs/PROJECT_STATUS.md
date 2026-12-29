@@ -4,6 +4,22 @@ The owner reports that physical testing on Linux desktop and iPhone Safari passe
 both connect and the tested transfers work. That was before the interface changes below, which have
 not been run on a physical device. Which iOS features were exercised is not recorded.
 
+## Radar and trusted devices (2026-12-29)
+
+Added on top of the state below; contract and limits in
+[DISCOVERY_AND_TRUST.md](DISCOVERY_AND_TRUST.md), threats in [SECURITY.md](SECURITY.md).
+Localhost: 69 browser tests passed, 1 failed, 3 skipped (run separately and passing with the relay
+and the restart). Web unit tests 143, Rust tests pass. Not run: radar in `network` mode, the HTTPS
+front, plain-HTTP LAN, any physical device.
+
+**Fixed (2026-12-29):** after an ICE restart started by Chromium towards Firefox, the data channel
+could stop delivering although both said connected. Chromium moved its sends to the new candidate
+pair and nothing there was answered; raw WebRTC pages did not reproduce it, so why the two
+disagree is unknown. Bridge no longer restarts ICE: a failed or interrupted connection is replaced
+by a new one, and transfers resume. Before: 7 of 24 forced restarts failed. After: 50 of 50 forced
+replacements passed. A channel that goes silent with no change of connection state would still not
+be noticed.
+
 ## Recovery findings
 
 An earlier session had installed the toolchain (Rust through rustup, pnpm packages, Playwright) and
@@ -57,7 +73,7 @@ and TCP, server restart, Chromium, Firefox and Linux WebKit, phone and tablet em
 
 ## Implemented, not fully verified
 
-- ICE restart, network change and visibility recovery: unit tests with a fake connection and an
+- Connection replacement, network change and visibility recovery: unit tests with a fake connection and an
   emulated drop, never a real interface change.
 - TURN over TLS: `turnutils_uclient` with a throwaway certificate, no browser.
 - Code expiry, grace periods, the 6-member limit: server tests only.

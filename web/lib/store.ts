@@ -20,6 +20,8 @@ export interface PartialFile {
   name: string;
   size: number;
   at: number;
+  /** Set when it was accepted without a click: only this identity may continue it unasked. */
+  trustedAs?: string;
 }
 
 export interface PartialStore {
