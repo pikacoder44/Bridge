@@ -1,0 +1,21 @@
+# Free experimental signalling service. Not an always-on production guarantee.
+services:
+  - type: web
+    name: bridge-signalling
+    runtime: rust
+    rootDir: server
+    buildCommand: cargo build --release
+    startCommand: ./target/release/bridge-server
+    healthCheckPath: /health
+    plan: free
+    envVars:
+      - key: BRIDGE_BIND
+        value: 0.0.0.0:10000
+      - key: BRIDGE_ALLOWED_ORIGINS
+        sync: false
+      - key: BRIDGE_DISCOVERY
+        value: off
+      - key: BRIDGE_TRUST_PROXY
+        value: "false"
+      - key: RUST_LOG
+        value: info
