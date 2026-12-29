@@ -1,5 +1,6 @@
 "use client";
 
+import { CircleCheckIcon } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import type { Device, LinkState } from "@/lib/types";
 
@@ -46,7 +47,7 @@ export function DeviceList({
           const { words, help } = LINK[device.link];
           const problem = device.problem ?? help;
           return (
-            <li key={device.id} className="py-1" data-testid="device">
+            <li key={device.id} className="enter py-1" data-testid="device">
               <label className="flex min-h-11 cursor-pointer items-center gap-3 py-1">
                 <input
                   type="radio"
@@ -58,8 +59,14 @@ export function DeviceList({
                 <span className="min-w-0">
                   <span className="block font-medium break-words">{device.name}</span>
                   <span
-                    className={`block text-sm ${device.link === "failed" ? "text-destructive" : "text-muted-foreground"}`}
+                    className={`flex items-center gap-1 text-sm ${device.link === "failed" ? "text-destructive" : "text-muted-foreground"}`}
                   >
+                    {LINK[device.link].reach === 1 && (
+                      <CircleCheckIcon
+                        aria-hidden
+                        className="pop size-4 shrink-0 rounded-full text-(--success)"
+                      />
+                    )}
                     {words}
                   </span>
                 </span>

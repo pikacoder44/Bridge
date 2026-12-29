@@ -1,12 +1,14 @@
 "use client";
 
-import { CircleHelpIcon, HistoryIcon, SettingsIcon } from "lucide-react";
+import { BellIcon, BellOffIcon, CircleHelpIcon, HistoryIcon, SettingsIcon } from "lucide-react";
 import { useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Dialog } from "@/components/ui/dialog";
 import type { Bridge, Diagnostics, HistoryEntry, Snapshot } from "@/lib/types";
 import { formatBytes } from "./format";
+import { useSound } from "./incoming";
 import { NameField } from "./name-field";
+import { setSound } from "./sound";
 
 const icon = (label: string, Icon: typeof HistoryIcon) => (
   <Button variant="ghost" size="icon" aria-label={label}>
@@ -17,6 +19,7 @@ const icon = (label: string, Icon: typeof HistoryIcon) => (
 export function Panels({ snapshot, bridge }: { snapshot: Snapshot; bridge: Bridge }) {
   return (
     <div className="-mr-3 flex">
+      <SoundToggle />
       <History
         // A stored entry has only the shared name; this page's transfers say which device it was.
         history={snapshot.history.map((entry) => {
@@ -32,6 +35,25 @@ export function Panels({ snapshot, bridge }: { snapshot: Snapshot; bridge: Bridg
   );
 }
 
+function SoundToggle() {
+  const on = useSound();
+  const Icon = on ? BellIcon : BellOffIcon;
+  return (
+    <Button
+      variant="ghost"
+      size="icon"
+      aria-label="Sound for incoming files"
+      aria-pressed={on}
+      title={on ? "Sound is on" : "Sound is off"}
+      onClick={() => setSound(!on)}
+    >
+      <span key={String(on)} className="swap">
+        <Icon aria-hidden className="size-5" />
+      </span>
+    </Button>
+  );
+}
+
 const OUTCOME: Record<HistoryEntry["outcome"], string> = {
   done: "Completed",
   declined: "Declined",
@@ -43,7 +65,9 @@ function History({ history, onClear }: { history: HistoryEntry[]; onClear: () =>
   return (
     <Dialog title="History" trigger={icon("History", HistoryIcon)}>
       {history.length === 0 ? (
-        <p className="text-muted-foreground">Nothing sent or received yet.</p>
+        <p className="text-muted-foreground">
+          Nothing sent or received yet. Pair a device and send a file to start.
+        </p>
       ) : (
         <>
           <ul className="divide-y border-y">

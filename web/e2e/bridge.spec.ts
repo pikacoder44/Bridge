@@ -707,3 +707,76 @@ test("the signalling server is killed and restarted during a session", async ({
     server.kill("SIGKILL");
   }
 });
+
+test("home asks before it ends a session", async ({ host, guest }) => {
+  await pair(host, guest);
+  await host.getByRole("link", { name: "Bridge home" }).click();
+  await button(host, "Stay connected").click();
+  await expect(host.getByRole("alertdialog")).toHaveCount(0);
+  await connected(host);
+  await connected(guest);
+
+  await host.getByRole("link", { name: "Bridge home" }).click();
+  await button(host, "Leave connection").click();
+  await expect(button(host, "Create a code")).toBeEnabled();
+  await expect(guest.getByTestId("device")).toHaveCount(0);
+  // Already home: nothing to ask.
+  await host.getByRole("link", { name: "Bridge home" }).click();
+  await expect(host.getByRole("alertdialog")).toHaveCount(0);
+});
+
+test("requests are announced once each, and only with sound on", async ({ host, guest }) => {
+  await guest.evaluate(() => {
+    const start = OscillatorNode.prototype.start;
+    Object.assign(window, { notes: 0 });
+    OscillatorNode.prototype.start = function (this: OscillatorNode, when?: number) {
+      (window as unknown as { notes: number }).notes++;
+      start.call(this, when);
+    };
+  });
+  const notes = () => guest.evaluate(() => (window as unknown as { notes: number }).notes);
+  await pair(host, guest);
+  const toggle = button(guest, "Sound for incoming files");
+  await expect(toggle).toHaveAttribute("aria-pressed", "false");
+  await choose(host, { name: "quiet.txt", buffer: randomBytes(1) });
+  await expect(row(guest, "quiet.txt")).toBeVisible();
+  expect(await notes()).toBe(0);
+
+  // Turning it on plays it once, and does not replay what is already waiting.
+  await toggle.click();
+  await expect.poll(notes).toBe(2);
+  await choose(host, { name: "loud.txt", buffer: randomBytes(1) });
+  await expect.poll(notes).toBe(4);
+  await button(guest, "Decline quiet.txt").click();
+  await expect(row(guest, "loud.txt")).toBeVisible();
+  await guest.waitForTimeout(300); // There is no event for "nothing played".
+  expect(await notes()).toBe(4);
+});
+
+test("several requests on a small screen, without motion", async ({ host, guest }) => {
+  await guest.setViewportSize({ width: 320, height: 568 });
+  await guest.emulateMedia({ reducedMotion: "reduce" });
+  await pair(host, guest);
+  const long = `${"a-very-long-file-name-without-spaces".repeat(5)}.pdf`;
+  await choose(host, { name: long, buffer: randomBytes(10) });
+  const card = guest.getByRole("region", { name: "Incoming" });
+  await expect(card).toBeVisible();
+  const height = () => button(guest, `Accept ${long}`).boundingBox();
+  const before = await height();
+  await choose(host, { name: "second.png", buffer: randomBytes(10) });
+  await expect(card).toContainText("2 files");
+  await expect(card).toContainText("Photo or image");
+  // A later request never moves the buttons of an earlier one.
+  expect(await height()).toEqual(before);
+  expect(await card.evaluate((node) => getComputedStyle(node).animationName)).toBe("none");
+  expect(await guest.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(320);
+  expect(await guest.title()).toBe("(2) Incoming, Bridge");
+
+  // Still on screen after scrolling to the end of the page.
+  await guest.evaluate(() => window.scrollTo(0, document.body.scrollHeight));
+  await expect(card).toBeInViewport();
+  await button(guest, "Accept all").click();
+  await expect(card).toHaveCount(0);
+  expect(await guest.title()).not.toContain("Incoming");
+  for (const name of [long, "second.png"]) await expect(row(host, name)).toContainText("delivered");
+});

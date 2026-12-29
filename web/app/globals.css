@@ -56,6 +56,20 @@
   --border: oklch(0.83 0.015 225);
   --input: oklch(0.6 0.02 230);
   --ring: oklch(0.45 0.1 235);
+  --success: oklch(0.52 0.12 155);
+  /* One hue each, so the three kinds of thing are told apart; icons and words say it too. */
+  --files: oklch(0.55 0.11 240);
+  --text: oklch(0.55 0.09 170);
+  --link: oklch(0.55 0.13 305);
+  /* The incoming request is the page turned inside out, so it cannot be mistaken for content. */
+  --incoming: oklch(0.27 0.05 245);
+  --incoming-foreground: oklch(0.97 0.008 225);
+  --incoming-muted: oklch(0.82 0.025 230);
+  --incoming-edge: oklch(0.78 0.12 215);
+  --incoming-primary: oklch(0.74 0.16 45);
+  --incoming-on-primary: oklch(0.2 0.04 40);
+  --incoming-destructive: oklch(0.82 0.11 20);
+  --ease-out-soft: cubic-bezier(0.2, 0.8, 0.2, 1);
   --qr-paper: oklch(1 0 0);
   --qr-ink: oklch(0.2 0.02 235);
   --radius: 0.5rem;
@@ -75,6 +89,17 @@
     --border: oklch(0.37 0.022 235);
     --input: oklch(0.55 0.022 235);
     --ring: oklch(0.8 0.09 225);
+    --success: oklch(0.78 0.13 155);
+    --files: oklch(0.75 0.11 240);
+    --text: oklch(0.77 0.1 170);
+    --link: oklch(0.76 0.12 305);
+    --incoming: oklch(0.93 0.035 215);
+    --incoming-foreground: oklch(0.22 0.04 245);
+    --incoming-muted: oklch(0.4 0.04 240);
+    --incoming-edge: oklch(0.58 0.14 225);
+    --incoming-primary: oklch(0.54 0.18 30);
+    --incoming-on-primary: oklch(0.99 0.003 225);
+    --incoming-destructive: oklch(0.45 0.16 20);
   }
 }
 
@@ -91,5 +116,166 @@
   }
   body {
     @apply bg-background text-foreground;
+  }
+}
+
+@layer components {
+  .surface {
+    border: 1px solid color-mix(in oklch, var(--accent-line, var(--border)) 35%, var(--border));
+    border-radius: var(--radius-xl);
+    background: color-mix(in oklch, var(--accent-line, transparent) 7%, var(--card));
+    padding: 1rem;
+  }
+  .surface-files {
+    --accent-line: var(--files);
+  }
+  .surface-texts {
+    --accent-line: var(--text);
+  }
+  .surface-text {
+    --accent-line: var(--text);
+  }
+  .surface-link {
+    --accent-line: var(--link);
+    border-style: double;
+    border-width: 3px;
+  }
+
+  /* Everything inside picks up the reversed colours through the same token names. */
+  .incoming {
+    --background: var(--incoming);
+    --foreground: var(--incoming-foreground);
+    --muted: color-mix(in oklch, var(--incoming), var(--incoming-foreground) 14%);
+    --muted-foreground: var(--incoming-muted);
+    --border: color-mix(in oklch, var(--incoming), var(--incoming-foreground) 30%);
+    --input: var(--border);
+    --primary: var(--incoming-primary);
+    --primary-foreground: var(--incoming-on-primary);
+    --destructive: var(--incoming-destructive);
+    --ring: var(--incoming-edge);
+    color: var(--foreground);
+    border-color: var(--incoming-edge);
+    background: var(--incoming);
+    box-shadow: 0 8px 24px color-mix(in oklch, var(--incoming) 35%, transparent);
+    animation: arrive 320ms var(--ease-out-soft) backwards;
+  }
+  /* One sweep of light as it lands. */
+  .incoming::before {
+    content: "";
+    position: absolute;
+    inset: 0;
+    pointer-events: none;
+    background: linear-gradient(
+        105deg,
+        transparent 40%,
+        color-mix(in oklch, var(--incoming-edge) 30%, transparent) 50%,
+        transparent 60%
+      )
+      no-repeat;
+    /* Parked off the card; moving the background, not the box, adds no scrollable width. */
+    background-size: 300% 100%;
+    background-position: 0 0;
+    animation: sweep 900ms ease-out 200ms backwards;
+  }
+  /* The edge breathes until the user touches, points at or tabs into the card. */
+  .incoming-pulse {
+    animation:
+      arrive 320ms var(--ease-out-soft) backwards,
+      attention 1.8s ease-in-out 320ms infinite;
+  }
+
+  .enter {
+    animation: enter 250ms var(--ease-out-soft) backwards;
+  }
+  .swap {
+    display: inline-flex;
+    animation: swap 220ms var(--ease-out-soft) backwards;
+  }
+  .pop {
+    animation: confirm 700ms ease-out;
+  }
+  .flash {
+    animation:
+      enter 250ms var(--ease-out-soft) backwards,
+      flash 1.2s ease-out;
+  }
+  .ripple {
+    position: absolute;
+    width: 1rem;
+    height: 1rem;
+    margin: -0.5rem;
+    border-radius: 50%;
+    background: currentColor;
+    pointer-events: none;
+    opacity: 0;
+    animation: ripple 450ms ease-out;
+  }
+}
+
+/* Only `from` states, so without animation everything is simply in its final place. */
+@keyframes arrive {
+  from {
+    opacity: 0;
+    translate: 0 -0.75rem;
+    clip-path: inset(0 0 100% 0);
+  }
+  to {
+    clip-path: inset(-2rem);
+  }
+}
+@keyframes sweep {
+  from {
+    background-position: 100% 0;
+  }
+}
+@keyframes attention {
+  50% {
+    border-color: var(--incoming-primary);
+    box-shadow: 0 0 0 4px color-mix(in oklch, var(--incoming-primary) 45%, transparent);
+  }
+}
+@keyframes enter {
+  from {
+    opacity: 0;
+    translate: 0 0.5rem;
+  }
+}
+@keyframes swap {
+  from {
+    opacity: 0;
+    scale: 0.6;
+    filter: blur(4px);
+  }
+}
+@keyframes confirm {
+  from {
+    box-shadow: 0 0 0 0 color-mix(in oklch, var(--success) 70%, transparent);
+  }
+  to {
+    box-shadow: 0 0 0 0.6rem transparent;
+  }
+}
+@keyframes flash {
+  from {
+    background-color: color-mix(in oklch, var(--success) 22%, transparent);
+  }
+}
+@keyframes ripple {
+  from {
+    opacity: 0.35;
+    scale: 0;
+  }
+  to {
+    opacity: 0;
+    scale: 14;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation: none !important;
+    transition-duration: 0.01ms !important;
   }
 }

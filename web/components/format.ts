@@ -64,3 +64,15 @@ export function numberDevices(seen: Numbered, devices: { id: string; name: strin
 }
 
 export const label = ({ name, n }: Numbered[string]) => (n > 1 ? `${name} (${n})` : name);
+
+const KINDS: [string, RegExp][] = [
+  ["Photo or image", /\.(jpe?g|png|gif|webp|heic|heif|avif|svg)$/i],
+  ["Video", /\.(mp4|mov|m4v|webm|mkv|avi)$/i],
+  ["Audio", /\.(mp3|m4a|wav|flac|aac|ogg)$/i],
+  ["PDF", /\.pdf$/i],
+  ["Archive", /\.(zip|tar|gz|7z|rar)$/i],
+  ["App or program", /\.(exe|msi|dmg|pkg|apk|deb|rpm|appimage|sh|bat|cmd|ps1|scr|jar)$/i],
+];
+
+/** A guess from the name, for the person deciding whether to accept. */
+export const fileKind = (name: string) => KINDS.find(([, end]) => end.test(name))?.[0] ?? "File";

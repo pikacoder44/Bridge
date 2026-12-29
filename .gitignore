@@ -1,8 +1,28 @@
+# Environment and secrets
 .env
+.env.*
+!.env.example
+*.pem
+*.key
+
+# Dependencies
 node_modules/
+
+# Build output
 .next/
+out/
+dist/
+build/
 target/
+
+# Testing
 test-results/
 playwright-report/
+coverage/
+
+# TypeScript
 *.tsbuildinfo
+
+# Local tooling
 .hallmark/
+.DS_Store

@@ -1,10 +1,16 @@
 "use client";
 
-import { motion } from "motion/react";
+import {
+  CircleAlertIcon,
+  CircleCheckIcon,
+  CircleSlashIcon,
+  ClockIcon,
+  FilesIcon,
+  LoaderCircleIcon,
+} from "lucide-react";
 import { useEffect, useState } from "react";
 import { Button, buttonVariants } from "@/components/ui/button";
 import { Progress } from "@/components/ui/progress";
-import { isTooLarge, needsDialog } from "@/lib/sink";
 import type { Bridge, Transfer } from "@/lib/types";
 import { cn } from "@/lib/utils";
 import { formatBytes, formatDuration, rateOf, type Sample } from "./format";
@@ -12,45 +18,57 @@ import { formatBytes, formatDuration, rateOf, type Sample } from "./format";
 export const isOffer = (t: Transfer) => t.direction === "receive" && t.status === "offered";
 
 export function TransferList({
-  title,
   transfers,
   bridge,
   peerName,
 }: {
-  title: string;
   transfers: Transfer[];
   bridge: Bridge;
   peerName: (id: string) => string;
 }) {
-  const offers = transfers.filter(isOffer);
-  // A save dialog opens once per click, so files that need one are accepted one by one.
-  const batch = offers.filter((t) => !needsDialog(t.size) && !isTooLarge(t.size));
-
-  if (!transfers.length) return null;
   return (
-    <section aria-label={title}>
-      <div className="flex min-h-11 items-center justify-between gap-4">
-        <h2 className="text-lg font-semibold">{title}</h2>
-        {batch.length > 1 && (
-          <Button onClick={() => batch.forEach((t) => bridge.accept(t.id))}>
-            Accept {batch.length === offers.length ? "all" : batch.length}
-          </Button>
-        )}
-      </div>
-      <ul className="divide-y border-y">
-        {transfers.toReversed().map((transfer) => (
-          <motion.li
-            key={transfer.id}
-            initial={{ opacity: 0 }}
-            animate={{ opacity: 1 }}
-            className="flex flex-col gap-2 py-3"
-            data-testid="transfer"
-          >
-            <Row transfer={transfer} bridge={bridge} peer={peerName(transfer.peerId)} />
-          </motion.li>
-        ))}
-      </ul>
+    <section aria-label="Files" className="surface surface-files">
+      <h2 className="flex min-h-11 items-center gap-2 text-lg font-semibold">
+        <FilesIcon aria-hidden className="size-5 text-(--accent-line)" />
+        Files
+      </h2>
+      {transfers.length === 0 ? (
+        <p className="text-muted-foreground">
+          No files yet. What you send and receive shows here, and incoming files ask you first.
+        </p>
+      ) : (
+        <ul className="divide-y border-t">
+          {transfers.toReversed().map((transfer) => (
+            <li
+              key={transfer.id}
+              className={`enter flex flex-col gap-2 py-3 ${transfer.direction === "receive" ? "flash" : ""}`}
+              data-testid="transfer"
+            >
+              <Row transfer={transfer} bridge={bridge} peer={peerName(transfer.peerId)} />
+            </li>
+          ))}
+        </ul>
+      )}
     </section>
+  );
+}
+
+function StatusIcon({ status }: { status: Transfer["status"] }) {
+  const [Icon, look] =
+    status === "done"
+      ? [CircleCheckIcon, "text-(--success) pop"]
+      : status === "failed"
+        ? [CircleAlertIcon, "text-destructive"]
+        : status === "declined" || status === "cancelled"
+          ? [CircleSlashIcon, "text-muted-foreground"]
+          : status === "active" || status === "resuming" || status === "verifying"
+            ? [LoaderCircleIcon, "animate-spin text-(--accent-line)"]
+            : [ClockIcon, "text-muted-foreground"];
+  return (
+    // Keyed by the icon, so it fades in only when the picture changes.
+    <span key={Icon.displayName} className="swap mt-0.5 shrink-0">
+      <Icon aria-hidden className={`size-5 rounded-full ${look}`} />
+    </span>
   );
 }
 
@@ -77,46 +95,31 @@ function useRate(bridge: Bridge, id: string, active: boolean) {
 
 function Row({ transfer, bridge, peer }: { transfer: Transfer; bridge: Bridge; peer: string }) {
   const { id, name, size, bytes, status, direction, url, canRetry } = transfer;
-  const offer = isOffer(transfer);
-  const tooLarge = offer && isTooLarge(size);
   const moving = status === "active" || (status === "verifying" && bytes < size);
   const rate = useRate(bridge, id, moving);
-  const cancellable =
-    !offer && ["offered", "queued", "active", "paused", "resuming", "verifying"].includes(status);
+  const cancellable = ["offered", "queued", "active", "paused", "resuming", "verifying"].includes(
+    status,
+  );
   return (
     <>
       <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2">
-        <div className="min-w-0 flex-1 basis-56">
-          {/* In full: the extension matters before accepting. */}
-          <p className="font-medium wrap-anywhere">{name}</p>
-          <p
-            className={`text-sm tabular-nums ${status === "failed" || tooLarge ? "text-destructive" : "text-muted-foreground"}`}
-          >
-            {tooLarge
-              ? `${formatBytes(size)} is too large for this browser to receive. Use Chrome or Edge on a computer, over HTTPS.`
-              : describe(transfer)}
-            {rate &&
-              `, ${formatBytes(rate)}/s, about ${formatDuration((size - bytes) / rate)} left`}
-          </p>
-          <p className="text-sm wrap-anywhere text-muted-foreground">
-            {direction === "send" ? "To" : "From"} {peer}
-          </p>
+        <div className="flex min-w-0 flex-1 basis-56 gap-3">
+          <StatusIcon status={status} />
+          <div className="min-w-0">
+            <p className="font-medium wrap-anywhere">{name}</p>
+            <p
+              className={`text-sm tabular-nums ${status === "failed" ? "text-destructive" : "text-muted-foreground"}`}
+            >
+              {describe(transfer)}
+              {rate &&
+                `, ${formatBytes(rate)}/s, about ${formatDuration((size - bytes) / rate)} left`}
+            </p>
+            <p className="text-sm wrap-anywhere text-muted-foreground">
+              {direction === "send" ? "To" : "From"} {peer}
+            </p>
+          </div>
         </div>
         <div className="flex gap-2 empty:hidden">
-          {offer && !tooLarge && (
-            <Button aria-label={`Accept ${name}`} onClick={() => bridge.accept(id)}>
-              Accept
-            </Button>
-          )}
-          {offer && (
-            <Button
-              variant="outline"
-              aria-label={`Decline ${name}`}
-              onClick={() => bridge.decline(id)}
-            >
-              Decline
-            </Button>
-          )}
           {cancellable && (
             <Button
               variant="outline"

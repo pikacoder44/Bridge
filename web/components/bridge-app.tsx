@@ -6,8 +6,10 @@ import { Button } from "@/components/ui/button";
 import { readCode } from "@/lib/protocol";
 import { BridgeSession, INITIAL } from "@/lib/session";
 import type { Device, Snapshot } from "@/lib/types";
+import { Brand } from "./brand";
 import { DeviceList, LINK } from "./devices";
 import { label, numberDevices, type Numbered } from "./format";
+import { Incoming } from "./incoming";
 import { NameField } from "./name-field";
 import { Invite, Start } from "./pairing";
 import { Panels } from "./panels";
@@ -90,7 +92,13 @@ export function BridgeApp() {
         className={`mx-auto flex min-h-dvh flex-col pt-[max(0.75rem,env(safe-area-inset-top))] pr-[max(1.25rem,env(safe-area-inset-right))] pb-[max(1.5rem,env(safe-area-inset-bottom))] pl-[max(1.25rem,env(safe-area-inset-left))] ${inSession ? "max-w-5xl" : "max-w-3xl"}`}
       >
         <header className="flex min-h-11 items-center justify-between">
-          <p className="text-xl font-bold">Bridge</p>
+          <Brand
+            connected={inSession || phase.name === "creating" || phase.name === "joining"}
+            busy={transfers.some((t) =>
+              ["offered", "queued", "active", "paused", "resuming", "verifying"].includes(t.status),
+            )}
+            onHome={() => bridge.leave()}
+          />
           <Panels snapshot={{ ...snapshot, devices }} bridge={bridge} />
         </header>
 
@@ -108,6 +116,7 @@ export function BridgeApp() {
               Reconnecting to the Bridge server. Devices already connected keep working.
             </p>
           )}
+          {inSession && <Incoming offers={incoming} bridge={bridge} peerName={peerName} />}
           <Span
             reach={reach}
             from={self.name || "This device"}
@@ -119,7 +128,9 @@ export function BridgeApp() {
               tabIndex={-1}
               className="text-2xl font-bold text-balance break-words outline-none sm:text-4xl"
             >
-              {title}
+              <span key={title} className="enter block">
+                {title}
+              </span>
             </h1>
             <p role="status" className="max-w-prose text-muted-foreground sm:text-lg">
               {detail}
@@ -155,12 +166,6 @@ export function BridgeApp() {
               <p role="status" className="sr-only">
                 {incoming.length > 0 && `${incoming.length} incoming, waiting for you to accept.`}
               </p>
-              <TransferList
-                title="Incoming"
-                transfers={incoming}
-                bridge={bridge}
-                peerName={peerName}
-              />
               <div className="flex flex-col gap-8 lg:grid lg:grid-cols-[19rem_minmax(0,1fr)] lg:items-start">
                 <div className="contents lg:flex lg:flex-col lg:gap-4">
                   {devices.length > 0 && (
@@ -200,12 +205,7 @@ export function BridgeApp() {
                   ) : (
                     <Invite invite={invite} onNewCode={() => bridge.invite()} />
                   )}
-                  <TransferList
-                    title="Files"
-                    transfers={others}
-                    bridge={bridge}
-                    peerName={peerName}
-                  />
+                  <TransferList transfers={others} bridge={bridge} peerName={peerName} />
                   <TextList texts={texts} peerName={peerName} />
                 </div>
               </div>

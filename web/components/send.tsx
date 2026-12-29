@@ -1,10 +1,12 @@
 "use client";
 
+import { FileUpIcon, SendIcon } from "lucide-react";
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { Button } from "@/components/ui/button";
 import { MAX_TEXT } from "@/lib/protocol";
 import type { Device } from "@/lib/types";
 import { isReady } from "./devices";
+import { Magnetic, RippleButton } from "./effects";
 
 export function SendPanel({
   device,
@@ -56,15 +58,18 @@ export function SendPanel({
         <p className="text-muted-foreground">You can send once {device.name} is connected.</p>
       )}
       <div
-        className={`flex flex-col items-center gap-2 rounded-lg border-2 border-dashed p-4 text-center transition-colors pointer-coarse:border-0 pointer-coarse:p-0 ${over ? "border-primary bg-card" : "border-input"}`}
+        className={`surface surface-files flex flex-col items-center gap-2 border-2 border-dashed text-center transition-[border-color,scale] ${over ? "scale-[1.01] border-primary" : ""}`}
       >
-        <Button
-          className="pointer-coarse:w-full"
-          disabled={!ready}
-          onClick={() => input.current?.click()}
-        >
-          Choose files
-        </Button>
+        <Magnetic className="p-2 pointer-coarse:w-full pointer-coarse:p-0">
+          <Button
+            className="pointer-coarse:w-full"
+            disabled={!ready}
+            onClick={() => input.current?.click()}
+          >
+            <FileUpIcon aria-hidden />
+            Choose files
+          </Button>
+        </Magnetic>
         <p className="text-muted-foreground pointer-coarse:hidden">
           or drop them anywhere on this page
         </p>
@@ -88,8 +93,8 @@ export function SendPanel({
           }}
         />
       </div>
-      <form onSubmit={submit} className="flex flex-col gap-2">
-        <label htmlFor="message" className="text-sm text-muted-foreground">
+      <form onSubmit={submit} className="surface surface-text flex flex-col gap-2">
+        <label htmlFor="message" className="font-semibold">
           Text or link
         </label>
         <textarea
@@ -99,18 +104,16 @@ export function SendPanel({
           value={text}
           onChange={(event) => setText(event.target.value)}
           onKeyDown={(event) => {
-            if (event.key === "Enter" && (event.metaKey || event.ctrlKey)) submit(event);
+            // A held key must not send twice.
+            if (event.key === "Enter" && (event.metaKey || event.ctrlKey) && !event.repeat)
+              submit(event);
           }}
           className="field-sizing-content max-h-48 min-h-20 w-full rounded-lg border border-input bg-card px-3 py-2 text-base outline-none focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring"
         />
-        <Button
-          type="submit"
-          variant="outline"
-          className="self-end"
-          disabled={!ready || !text.trim()}
-        >
+        <RippleButton type="submit" className="self-end" disabled={!ready || !text.trim()}>
+          <SendIcon aria-hidden />
           Send text
-        </Button>
+        </RippleButton>
       </form>
     </section>
   );

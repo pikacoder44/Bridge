@@ -1,5 +1,6 @@
 "use client";
 
+import { LoaderCircleIcon } from "lucide-react";
 import { QRCodeSVG } from "qrcode.react";
 import { useEffect, useState, type FormEvent } from "react";
 import { Button } from "@/components/ui/button";
@@ -34,6 +35,7 @@ export function Start({
           <p className="text-muted-foreground">Get a code to show the other one.</p>
         </div>
         <Button className="w-full sm:w-auto" onClick={onCreate} disabled={busy}>
+          {busy && <LoaderCircleIcon aria-hidden className="animate-spin" />}
           Create a code
         </Button>
       </section>
@@ -126,7 +128,7 @@ function Code({
     );
 
   return (
-    <div className="flex flex-col items-center gap-6 sm:flex-row sm:items-start">
+    <div className="enter flex flex-col items-center gap-6 sm:flex-row sm:items-start">
       <div className="shrink-0 rounded-lg bg-(--qr-paper) p-3">
         <QRCodeSVG
           value={link}
