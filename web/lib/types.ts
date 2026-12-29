@@ -2,8 +2,8 @@
 
 export type Phase =
   | { name: "idle"; error?: string }
-  | { name: "creating" }
-  | { name: "joining" }
+  | { name: "creating"; slow?: boolean }
+  | { name: "joining"; slow?: boolean }
   | { name: "session" }
   | { name: "ended"; message: string };
 

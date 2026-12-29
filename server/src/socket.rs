@@ -43,7 +43,11 @@ pub async fn upgrade(
             return StatusCode::FORBIDDEN.into_response();
         }
     }
-    let client = client_address(&headers, state.config.trust_proxy);
+    let client = client_address(
+        &headers,
+        state.config.trust_proxy,
+        state.config.client_ip_header,
+    );
     if !state.upgrades.allow(client) {
         return StatusCode::TOO_MANY_REQUESTS.into_response();
     }
@@ -254,7 +258,9 @@ impl Connection {
                 if !self.state.attempts.allow(self.client) {
                     return self.error(ErrorCode::TooManyAttempts).await;
                 }
-                self.state.registry().create(name, self.id, sender)
+                self.state
+                    .registry()
+                    .create(name, self.client, self.id, sender)
             }
             ClientMessage::Join { code, name } => {
                 let Some(name) = clean_name(&name) else {

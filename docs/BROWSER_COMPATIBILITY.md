@@ -1,65 +1,127 @@
 # Browser compatibility
 
-Last pass: 2026-12-29, Linux (Arch), Playwright 1.66.1, against the production build.
-**Nothing has been tested on a physical phone, tablet, Mac or Windows PC.**
+Last pass: 2026-12-29, one machine (Arch Linux, kernel 7.4), Playwright, against the production build.
+**Nothing has been tested on a physical phone, tablet, Mac or Windows PC.** Bridge is not shown to be
+compatible with any platform other than desktop Linux.
 
-## What each kind of evidence means
+## Classes
 
-| Kind | Meaning | Does not show |
-| --- | --- | --- |
-| Automated | A real engine ran Bridge on this Linux machine | How the branded browser or another system behaves |
-| Emulated | That engine with a device's viewport, user agent and touch flag | Backgrounding, memory limits, keyboard, safe areas, system dialogs, radios |
-| Static | Code read against documented browser support | That it works |
+| Class | Meaning |
+| --- | --- |
+| 1 Physical | A person used it on the real device |
+| 2 Automated | The named browser or engine ran Bridge in tests on this machine |
+| 3 Emulated | Another system's engine stand-in with that device's viewport, user agent and touch flag |
+| 4 Unverified | Expected to work from documentation and code. Not run |
+| 5 Limited | Known not to work, or not fully |
+
+Emulation shows layout and page logic. It does not show radios, firewalls, backgrounding, memory
+limits, the on-screen keyboard, notches, permission prompts or download prompts.
 
 ## Matrix
 
-| Browser | Automated | Emulated | Physical device |
+No cell is class 1.
+
+| Platform | Chrome | Edge | Firefox | Safari | Other |
+| --- | --- | --- | --- | --- | --- |
+| Linux | **2** Google Chrome 159 and Chromium, headless | 4 | **2** Playwright's build, not the distribution's | n/a (Playwright WebKit: 2) | |
+| Windows 10 | 4 | 4 | 4 | n/a | |
+| Windows 11 | 4 | 4 | 4 | n/a | |
+| macOS | 4 | 4 | 4 | 3 (Linux WebKit) | |
+| iOS | 4 (WebKit) | 4 (WebKit) | 4 (WebKit) | 3 (Linux WebKit, iPhone 15 and SE) | In-app browsers 4 |
+| iPadOS | 4 (WebKit) | 4 (WebKit) | 4 (WebKit) | 3 (Linux WebKit, iPad gen 7) | |
+| Android | 3 (desktop Chromium, Pixel 7) | 4 | 4 | n/a | Samsung Internet 4 |
+
+A shared engine is not evidence: Edge, Samsung Internet and the iOS browsers are all class 4.
+
+Class 5, any platform:
+
+- Versions below the build floor (Safari and iOS 16.4, Chrome and Edge 111, Firefox 128). The page
+  gives no "unsupported browser" message.
+- Without a save dialog (Safari, Firefox, iOS, probably Android) a file over 1 GiB is refused.
+- Two WebKit-on-Linux devices cannot find each other without Avahi, STUN or TURN (below).
+
+## Test evidence
+
+All on the one Linux machine. "Full" is every browser test with Linux WebKit; the three skipped are
+the relay and restart tests, which have their own rows.
+
+| Run | Passed | Failed | Skipped |
 | --- | --- | --- | --- |
-| Chrome, Linux | Pairing, files both ways, text | - | Not tested |
-| Chrome, Windows and macOS | Not tested | - | Not tested |
-| Edge | Not tested (same engine as Chrome) | - | Not tested |
-| Firefox | Playwright Firefox on Linux: with Chromium and with WebKit | - | Not tested |
-| Safari, macOS | Playwright WebKit 27.2 on Linux only, which is not Safari | Desktop Safari | Not tested |
-| Safari, iPhone and iPad | No | iPhone 15, iPhone SE, iPad (gen 7), on Linux WebKit | Not tested |
-| Chrome, Android | No | Pixel 7, on desktop Chromium | Not tested |
-| Firefox on Android, Samsung Internet, iOS Chrome and Firefox | No | No | Not tested |
+| Full, bundled Chromium 1st device | 82 | 0 | 3 |
+| Full, Google Chrome 159 as every Chromium device | 82 | 0 | 3 |
+| Firefox as the second device (`bridge.spec.ts`) | 22 | 0 | 3 |
+| HTTPS front, `https://localhost:8443` (`compat.spec.ts`) | 24 | 0 | 0 |
+| HTTPS front on a non-loopback local address: engine pairs and leave-and-return | 8 | 0 | 0 |
+| Plain HTTP on a non-localhost address, without WebKit, first run | 61 | 1 | 4 |
+| Its one failing test afterwards, 16 runs per engine pair | 48 | 0 | 0 |
+| TURN relay (`bridge.spec.ts`, `compat.spec.ts`) | 48 | 0 | 1 |
+| Server restart | 1 | 0 | 0 |
 
-## Automated results
+The non-loopback address was the Docker bridge of this machine, so no other device was involved.
 
-`web/e2e/compat.spec.ts`, 20 tests. Without the WebKit launcher described below, 11 pass and the 9
-WebKit tests are skipped.
+**Intermittent under load.** In earlier runs of this pass four tests failed once each. One was a race
+in a test helper (Firefox throws on reading a closed connection's description). The others were
+waits of 5 to 30 s that a busy machine overran while the transfer was still progressing; two of
+those waits were lengthened, and all four then passed in repeats.
 
-| Served as | Result |
+Transfer speed, 40 MB over plain HTTP, both browsers on this machine, two runs: Chromium to Chromium
+10 to 12 MB/s, Chromium to Firefox 5 to 7, Firefox to Chromium 17 to 18, Firefox to Firefox 15 to 16.
+This says nothing about Wi-Fi.
+
+Downloads were collected by Playwright: no browser download prompt or blocker appeared. Save dialogs
+cannot be driven, so streaming to disk uses a stub.
+
+What the tests cover, per engine pair or engine:
+
+- Pairing, files both ways compared byte for byte, text and links, safety codes, resume after reload
+  and after a dropped or silent connection, trusted devices, radar.
+- Empty, non-ASCII, HEIC and same-named files received by WebKit.
+- Leaving the page and coming back (Chromium, Firefox, WebKit). A real suspension is not this.
+- Layout from 320 to 1280 px, 44 px targets, no field small enough to make iOS zoom on focus.
+- Running without `showSaveFilePicker`, wake lock, clipboard, `crypto.subtle`, IndexedDB or storage.
+
+## By topic
+
+| Topic | State | Evidence |
+| --- | --- | --- |
+| WebRTC and ICE | Direct and relayed links work here. Real networks with multicast blocked will likely need STUN or TURN | Automated; one machine, no real network change |
+| Connection recovery | A failed link is replaced, never ICE-restarted | Automated, forced drops |
+| WebSocket | `ws` on HTTP, `wss` behind the HTTPS front; server pings every 25 s | Automated. A self-signed certificate accepted by hand may still block `wss` on iOS |
+| File selection | No `accept` attribute, so iOS should offer Photos, Camera and Files | Static |
+| Downloads | Blob URL with `download`, forced to `application/octet-stream` | Automated; iOS behaviour unverified |
+| Several downloads | One programmatic download per file. Chrome, Safari and Android may ask or block after the first, above all for trusted devices where nobody clicks. "Save again" recovers | Static, not reproducible headless |
+| Large files | 1 MiB blocks in IndexedDB; finishing builds one Blob while the blocks still exist. A phone may kill the tab well below 1 GiB | 270 MiB automated on desktop only |
+| IndexedDB | Partial files and the certificate persist | Automated. Safari may delete a site's storage after 7 days without a visit, which would lose trust and the identity (documented WebKit policy, not tested) |
+| Backgrounding | Reconnects on return and resumes | Page navigation only; iOS and Android suspension untested |
+| Permissions | Bridge asks for none. Sound starts after the first tap; wake lock may be refused | Static |
+| Home-screen app | Manifest and Apple tags present. No service worker, so no offline start. On iOS it has its own storage, so expect a separate identity and trusted list from Safari | Static |
+| Safe areas and keyboard | `viewport-fit=cover` with `env(safe-area-inset-*)` on the page and sheets; fields are 16 px | Static, plus the field size test |
+
+## Hosting the server
+
+| Host | State |
 | --- | --- |
-| `http://localhost:3000` | 20 of 20 |
-| `https://localhost:8443` (the local HTTPS front) | 20 of 20 |
-| `https://<LAN address>:8443` | 5 of 5 engine pairs |
-| `http://<LAN address>:3000` (not a secure context), local STUN, no capture permission | 20 of 20 |
+| Linux | 2 |
+| Windows, macOS: `pnpm dev`, `dev:lan`, `start` | 4. Expect a firewall prompt |
+| Windows, macOS: `--https` | 5, expected: it runs Caddy with `docker --network host`, which Docker Desktop does not expose to the local network the way Linux does. Not tested |
+| Windows: `pnpm e2e:firefox` | 5: uses `VAR=value command`, which `cmd` does not accept. Set the variable first |
 
-- **Engine pairs**, 12 MB each way byte for byte, text each way, blocks reaching IndexedDB on both
-  sides, equal safety codes: WebKit/Chromium, Chromium/WebKit, Firefox/WebKit, Chromium/Firefox,
-  WebKit/WebKit.
-- **WebKit receiving from Chromium:** an empty file, a non-ASCII name, a HEIC file with no type and
-  two files with the same name through "Accept all"; a file over 1 GiB is refused with a reason; a
-  reload mid-transfer resumes from the stored blocks; after the database connection is closed, the
-  next file still reaches IndexedDB.
-- **Layout** at 320, 375, 414, 768, 1024 and 1280 px (Chromium as Pixel 7, WebKit as iPhone SE):
-  start, wrong code, code shown, offers with a very long name and link, received files, History,
-  Settings and Help. No element sticks out sideways. Every button, field, link outside running text,
-  summary and radio label is at least 44 by 44 px.
-- **Missing APIs**, on both devices, with files and text both ways and both copy buttons (Chromium):
+## Web APIs (static)
 
-| Removed | Result |
-| --- | --- |
-| `showSaveFilePicker` | Works; files become downloads |
-| `navigator.wakeLock` | Works |
-| `navigator.clipboard` | Works; copying uses `execCommand` |
-| `crypto.subtle`, `crypto.randomUUID` | Works, safety code included |
-| `indexedDB` absent, or `open` throws | Works; files are held in memory |
-| `localStorage` and `sessionStorage` throw | Works; nothing survives a reload |
-| All of the above together | Works in Chromium, Firefox and WebKit |
+Versions are from documented support, not from testing. The floor is set by the build (Next.js 16
+and Tailwind 4): **Safari and iOS 16.4, Chrome and Edge 111, Firefox 128.**
 
-Downloads were collected by Playwright, so no browser download prompt or blocker was exercised.
+| API | Safari and iOS | Firefox | Chrome, Edge | Android Chrome | If missing |
+| --- | --- | --- | --- | --- | --- |
+| WebRTC data channel, WebSocket | Yes | Yes | Yes | Yes | Bridge cannot work |
+| IndexedDB (stores `ArrayBuffer`, not `Blob`) | Yes | Yes | Yes | Yes | Memory only |
+| Blob URL with `<a download>` | Yes | Yes | Yes | Yes | - |
+| `showSaveFilePicker` | No | No | Desktop | Depends on version, unverified | Download; 1 GiB limit |
+| `crypto.subtle` | HTTPS or localhost | Same | Same | Same | Not needed by the app |
+| `navigator.clipboard` | HTTPS or localhost | Same | Same | Same | `execCommand` |
+| `navigator.wakeLock` | 16.4; home-screen apps 18.4 | 126 | Yes | Yes | Screen may sleep |
+| `toSorted`, `dvh`, `env(safe-area-inset-*)` | Yes | Yes | Yes | Yes | - |
+| `field-sizing` | Recent only | Recent only | Yes | Yes | Fixed minimum height |
 
 ## Why Linux WebKit needs help to connect
 
@@ -86,6 +148,8 @@ show the app and the data channel working in WebKit, **not** that two devices ca
 
 ## What a real Safari would likely need
 
+Measured in an earlier pass, before radar, trust and connection replacement; not run again.
+
 Every row is Linux WebKit **without** the permission, paired with WebKit and Chromium, on one
 machine.
 
@@ -110,15 +174,25 @@ is blocked (guest Wi-Fi, some mesh and office networks), expect to need STUN or 
 To test on Linux without the permission, set `BRIDGE_E2E_NATURAL_ICE=1` and configure STUN. For the
 relay, set `BRIDGE_E2E_RELAY=1` with TURN configured (see [TESTING.md](TESTING.md)).
 
-## Local HTTPS
+## Needs a physical device
 
-With `node scripts/run.mjs --start --https` and certificate errors ignored by the test, Chromium,
-Firefox and WebKit all loaded the page, opened `wss://`, showed equal safety codes and transferred
-files. A 270 MiB file streamed to disk in Chromium over `https://localhost:8443` (the save dialog is
-a stub).
+Each of these, on Windows 10, Windows 11, macOS (Safari and Chrome), iPhone, iPad and Android
+(Chrome, Firefox, Samsung Internet), with a second real device on the same network:
 
-This does **not** show what happens when a person taps through the certificate warning. Ignoring
-errors covers the WebSocket too; an accepted warning on iOS may not.
+1. Pair by code, link and QR camera. Note whether it says directly or relay. Repeat on guest Wi-Fi.
+2. Send a photo, a video, a PDF and several files at once, each way. Check where they land and what
+   the browser asked. Then the same from a trusted device with no tap.
+3. Find the largest file that completes: 100 MB, 500 MB, 1 GB.
+4. Mid-transfer: lock the screen for 1 minute, switch app for 5 minutes, switch Wi-Fi to mobile data
+   and back.
+5. Trust a device, close the browser fully, pair again: still "Trusted"? Again after a week.
+6. Add to Home Screen: pair, receive a file, reopen.
+7. Keyboard open over Send text and over a bottom sheet; landscape with a notch.
+8. HTTPS front: accept the certificate warning and confirm it connects (iOS above all).
+9. Radar: both visible, invite, accept, decline.
+
+On Windows, macOS or Linux with the browser installed, the automated tests can run against it:
+`BRIDGE_E2E_CHANNEL=chrome` or `msedge` before `pnpm e2e`.
 
 ## Running WebKit on an unsupported Linux
 
@@ -130,48 +204,3 @@ official Ubuntu archive (SHA-256 checked), unpacked in a temporary folder withou
 `PLAYWRIGHT_SKIP_VALIDATE_HOST_REQUIREMENTS=1`. On Ubuntu, `playwright install-deps` replaces all
 of this. The temporary folder is not kept.
 
-## Web APIs (static)
-
-Versions are from documented support, not from testing. The floor is set by the build (Next.js 16
-and Tailwind 4): **Safari and iOS 16.4, Chrome and Edge 111, Firefox 128.**
-
-| API | Safari and iOS | Firefox | Chrome, Edge | Android Chrome | If missing |
-| --- | --- | --- | --- | --- | --- |
-| WebRTC data channel, WebSocket | Yes | Yes | Yes | Yes | Bridge cannot work |
-| IndexedDB (stores `ArrayBuffer`, not `Blob`) | Yes | Yes | Yes | Yes | Memory only |
-| Blob URL with `<a download>` | Yes | Yes | Yes | Yes | - |
-| `showSaveFilePicker` | No | No | Desktop | Depends on version, unverified | Download; 1 GiB limit |
-| `crypto.subtle` | HTTPS or localhost | Same | Same | Same | Not needed by the app |
-| `navigator.clipboard` | HTTPS or localhost | Same | Same | Same | `execCommand` |
-| `navigator.wakeLock` | 16.4; home-screen apps 18.4 | 126 | Yes | Yes | Screen may sleep |
-| `toSorted`, `dvh`, `env(safe-area-inset-*)` | Yes | Yes | Yes | Yes | - |
-| `field-sizing` | Recent only | Recent only | Yes | Yes | Fixed minimum height |
-
-## Risks that need a real device
-
-1. **Finding each other from iOS.** See above. Also not tested: the iOS "local network" permission
-   prompt, if one appears.
-2. **Backgrounding.** iOS suspends the page and its connections. Bridge reconnects on
-   `visibilitychange` and resumes from stored blocks; neither has run under real suspension.
-   `beforeunload` does not fire on iOS, so closing the tab gives no warning.
-3. **Memory.** Without a save dialog a file up to 1 GiB is accepted (`web/lib/sink.ts:20`).
-   Finishing it reads every block back and builds one Blob while IndexedDB still holds a copy. iOS
-   may kill the tab well below 1 GiB. Measure on an iPhone and lower the limit there if needed.
-4. **Several downloads at once.** "Accept all" starts one programmatic download per file
-   (`download()` in `web/lib/session.ts`). iOS Safari and Android Chrome may ask, or keep only one.
-   "Save again" on each row is the way out.
-5. **Home-screen app.** The page declares itself installable (`web/app/layout.tsx`,
-   `web/app/manifest.ts`). Downloads in an iOS standalone web app have historically behaved
-   differently from Safari.
-6. **Touch and keyboard.** The photo picker, HEIC conversion, on-screen keyboard over the bottom
-   sheet and notch insets cannot be emulated.
-
-## Open defect
-
-**A relayed connection can be labelled "Connected directly".** Reproduced with a Chromium page free
-to choose its route and a WebKit page forced to relay: in 7 of 10 pairings the Chromium page said
-"Connected directly" and "go directly between the two devices", while its selected pair's remote
-candidate was `relay`. With Chromium on both sides, 0 of 10. `#inspect` (`web/lib/session.ts:668`)
-reads the route once, when the channel opens; the other side's candidate is then still `prflx`, not
-yet known to be a relay. Smallest fix, not tried: when the remote candidate is `prflx`, inspect once
-more a couple of seconds later.

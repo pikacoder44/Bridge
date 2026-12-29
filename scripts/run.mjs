@@ -18,6 +18,8 @@ const https = process.argv.includes("--https");
 const envFile = path.join(root, ".env");
 if (existsSync(envFile)) process.loadEnvFile(envFile);
 const port = process.env.PORT || "3000";
+// PORT is the web app's here. Without this the Rust server would take it too, on every interface.
+process.env.BRIDGE_BIND ||= "127.0.0.1:8080";
 
 const addresses = Object.values(os.networkInterfaces())
   .flat()
@@ -29,7 +31,7 @@ let wsPort;
 
 if (https) {
   // Caddy is the only way in: Rust and Next listen on loopback, so only Caddy can name a client.
-  wsPort = (process.env.BRIDGE_BIND || "127.0.0.1:8080").split(":").at(-1);
+  wsPort = process.env.BRIDGE_BIND.split(":").at(-1);
   process.env.BRIDGE_BIND = `127.0.0.1:${wsPort}`;
   process.env.BRIDGE_TRUST_PROXY = "true";
   process.env.BRIDGE_LAN_HOSTS = addresses.join(",");

@@ -101,7 +101,8 @@ const test = base.extend<{ device: NewDevice; host: Page; guest: Page }>({
   device: async ({ baseURL }, provide) => {
     const browsers: playwright.Browser[] = [];
     await provide(async (name, type = peerBrowser) => {
-      const browser = await playwright[type].launch();
+      const channel = type === "chromium" ? process.env.BRIDGE_E2E_CHANNEL : undefined;
+      const browser = await playwright[type].launch({ channel });
       browsers.push(browser);
       // The local HTTPS front signs its own certificate.
       const context = await browser.newContext({ baseURL, ignoreHTTPSErrors: true });
@@ -664,7 +665,11 @@ test("the signalling server is killed and restarted during a session", async ({
   test.setTimeout(60_000);
   const start = async () => {
     const child = spawn("../server/target/release/bridge-server", {
-      env: { ...process.env, BRIDGE_ALLOWED_ORIGINS: new URL(baseURL!).origin },
+      env: {
+        BRIDGE_BIND: "127.0.0.1:8080", // Or a PORT in the environment would decide.
+        ...process.env,
+        BRIDGE_ALLOWED_ORIGINS: new URL(baseURL!).origin,
+      },
       stdio: "ignore",
     });
     const healthy = () =>
@@ -703,7 +708,13 @@ test("the signalling server is killed and restarted during a session", async ({
 
     server.kill("SIGKILL");
     const late = await device("Cy");
+    await late.clock.install();
     await button(late, "Create a code").click();
+    await expect(
+      late.getByRole("heading", { name: "Still reaching the Bridge server" }),
+    ).toBeVisible();
+    // Past the whole retry budget, without waiting for it.
+    await late.clock.fastForward(100_000);
     await expect(alert(late)).toContainText("Could not reach the Bridge server");
   } finally {
     server.kill("SIGKILL");

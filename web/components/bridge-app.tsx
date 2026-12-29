@@ -319,6 +319,11 @@ export function BridgeApp() {
 }
 
 function copy(phase: Snapshot["phase"], device?: Device) {
+  if ((phase.name === "creating" || phase.name === "joining") && phase.slow)
+    return {
+      title: "Still reaching the Bridge server",
+      detail: "If it was asleep, it can take a minute or so to start. Still trying.",
+    };
   switch (phase.name) {
     case "idle":
       return {

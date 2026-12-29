@@ -55,6 +55,7 @@ Nothing is written to disk by the signalling server. A restart forgets everythin
 | Handshake and other queued messages | written to the recipient's socket |
 | IP address for rate limits (only with `BRIDGE_TRUST_PROXY=true`, which `--https` sets) | its limit has refilled, about a minute at most after the last request |
 | IP address with its number of open sockets (same condition) | its last socket closes |
+| IP address of a session's creator, to limit sessions per address (same condition) | the session ends |
 
 At the default log level (`info`) the server logs its listen address, a connection number on
 connect and close, and the `Origin` header of refused sites.

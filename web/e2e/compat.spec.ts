@@ -47,10 +47,13 @@ const test = base.extend<{ open: Open }>({
     const errors: string[] = [];
     await provide(async (engine, options, init) => {
       const executablePath = engine === "webkit" ? process.env.BRIDGE_E2E_WEBKIT_EXEC : undefined;
-      const browser = await playwright[engine].launch({ executablePath }).catch((error) => {
-        test.skip(true, `${engine} cannot start here: ${error.message.slice(0, 300)}`);
-        throw error;
-      });
+      const channel = engine === "chromium" ? process.env.BRIDGE_E2E_CHANNEL : undefined;
+      const browser = await playwright[engine]
+        .launch({ executablePath, channel })
+        .catch((error) => {
+          test.skip(true, `${engine} cannot start here: ${error.message.slice(0, 300)}`);
+          throw error;
+        });
       browsers.push(browser);
       const context = await browser.newContext({
         baseURL,
@@ -291,12 +294,23 @@ const smallTargets = (page: Page) =>
       }),
   );
 
+/** Safari on iPhone zooms the page when a field with text under 16 px takes focus. */
+const zoomingFields = (page: Page) =>
+  page.evaluate(() =>
+    [...document.querySelectorAll<HTMLElement>("input, textarea, select")]
+      .filter((field) => field.getBoundingClientRect().width > 1)
+      .filter((field) => !["radio", "checkbox"].includes((field as HTMLInputElement).type))
+      .filter((field) => parseFloat(getComputedStyle(field).fontSize) < 16)
+      .map((field) => field.outerHTML.slice(0, 120)),
+  );
+
 async function fits(page: Page, state: string) {
   const size = page.viewportSize()!;
   for (const width of WIDTHS) {
     await page.setViewportSize({ width, height: size.height });
     expect.soft(await overflowing(page), `${state}: overflow at ${width} px`).toEqual([]);
     expect.soft(await smallTargets(page), `${state}: small targets at ${width} px`).toEqual([]);
+    expect.soft(await zoomingFields(page), `${state}: fields that zoom at ${width} px`).toEqual([]);
   }
   await page.setViewportSize(size);
 }
@@ -318,6 +332,11 @@ for (const [engine, device] of [
     );
     expect(await overflowing(host)).toHaveLength(1);
     expect(await smallTargets(host)).toHaveLength(1);
+    await host.evaluate(() => document.getElementById("probe")!.remove());
+    await host.evaluate(() =>
+      document.body.insertAdjacentHTML("beforeend", `<input id="probe" style="font-size:12px">`),
+    );
+    expect(await zoomingFields(host)).toHaveLength(1);
     await host.evaluate(() => document.getElementById("probe")!.remove());
     await fits(host, "start");
     await host.getByLabel("Enter the code").fill("nope");
@@ -431,3 +450,17 @@ test("webkit as iPhone SE answers a request without leaving an open panel", asyn
   await expect(row(other, "over-help.bin")).toContainText("delivered");
   await expect(dialog).toBeVisible();
 });
+
+// A phone user switches to another page and back; the tab must take its place again.
+for (const engine of ["chromium", "firefox", "webkit"] as Engine[])
+  test(`${engine}: leaving the page and coming back restores the session`, async ({ open }) => {
+    const other = await open("chromium");
+    const page = await open(engine);
+    await pair(other, page);
+    await page.goto("about:blank");
+    await page.goBack();
+    await expect(page.getByRole("heading", { level: 1 })).toHaveText(/^Connected to /);
+    await expect(other.getByRole("heading", { level: 1 })).toHaveText(/^Connected to /);
+    await sendText(other, page, "after coming back");
+    await sendFile(page, other, "after.bin", 1_000_000);
+  });

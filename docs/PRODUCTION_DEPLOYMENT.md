@@ -15,9 +15,16 @@ Use the free Vercel Hobby project for the Next.js frontend and a free Render web
 
 This avoids buying a domain or VPS. It is an experimental beta topology, not a production uptime promise.
 
-## Required frontend change
+## How the two halves connect
 
-The browser currently opens `/ws` on the page's own hostname. A Vercel frontend and a separately hosted Rust service require an explicit WebSocket endpoint. The frontend must support `NEXT_PUBLIC_BRIDGE_SERVER_URL`; when unset, same-origin local development must remain unchanged. The Content Security Policy must allow only the configured signalling HTTPS/WSS origin.
+With `NEXT_PUBLIC_BRIDGE_SERVER_URL` set at build time, the browser opens both sockets (session and
+radar) straight to that server, the Content Security Policy adds exactly its `https` and `wss`
+origins, and Next proxies nothing. Unset, local development is as before: same origin, `/ws` and
+`/health` proxied to `BRIDGE_SERVER_URL`.
+
+The value is a server address only (`https://name.onrender.com`): no path, query, user name or
+wildcard. The build fails on anything else, and a Vercel build fails without an `https` address.
+Preview deployments have their own origins, which the server refuses unless listed.
 
 ## Vercel setup
 
@@ -37,7 +44,7 @@ Set before building:
 NEXT_PUBLIC_BRIDGE_SERVER_URL=https://YOUR-RENDER-SERVICE.onrender.com
 ```
 
-Use the exact Render hostname and do not append `/ws`. Vercel supplies HTTPS and a `vercel.app` hostname; no custom domain is required.
+Use the exact Render hostname and do not append `/ws`. Changing it needs a new build. Vercel supplies HTTPS and a `vercel.app` hostname; no custom domain is required.
 
 Vercel supports WebSockets in Functions, but this architecture keeps the existing Rust service on Render rather than porting it to a Vercel function:
 - https://vercel.com/docs/functions/websockets
@@ -45,7 +52,9 @@ Vercel supports WebSockets in Functions, but this architecture keeps the existin
 
 ## Render setup
 
-Create a Render Blueprint from `render.yaml`. The service builds the existing Rust crate under `server/`, listens on Render's public service port, and uses `/health` for health checks.
+Create a Render Blueprint from `render.yaml`. It builds the Rust crate under `server/` and checks
+`/health`. Render assigns `PORT`; the server then listens on `0.0.0.0`. Do not set `BRIDGE_BIND`
+there, as it takes precedence.
 
 After creation, copy the exact Render hostname and set:
 
@@ -53,34 +62,73 @@ After creation, copy the exact Render hostname and set:
 BRIDGE_ALLOWED_ORIGINS=https://YOUR-PROJECT.vercel.app
 ```
 
-Keep `BRIDGE_DISCOVERY=off`, `BRIDGE_TRUST_PROXY=false`, and TURN unconfigured. Do not enable trust-proxy without testing Render's forwarded-address behaviour and forged-header handling.
+`render.yaml` configures neither STUN nor TURN. Without them two devices connect only where they can
+reach each other directly and resolve each other's local names, which in practice means one ordinary
+network. `BRIDGE_STUN_URLS` helps across networks; whoever runs that server sees your users' IP
+addresses, so choose it deliberately and say so in the privacy text.
+
+Keep `BRIDGE_DISCOVERY=off`, `BRIDGE_TRUST_PROXY=false`, and TURN unconfigured until the check below.
+
+## Turning on per-visitor limits
+
+Until this is done, one visitor can stop everyone else from pairing
+([SECURITY.md](SECURITY.md#m1-pairing-denial-of-service-open-while-addresses-are-unverified)).
+Render's public web services sit behind Cloudflare, which writes the visitor's address to
+`CF-Connecting-IP`
+([Render](https://render.com/articles/host-pocketbase-on-render)). Do not use the default
+`X-Forwarded-For` there: its last entry is Render's own, so all visitors would count as one.
+
+1. On Render set `BRIDGE_CLIENT_IP_HEADER=cf-connecting-ip` and `BRIDGE_TRUST_PROXY=true`.
+2. From one computer run
+   `node scripts/probe-limits.mjs https://NAME.onrender.com https://YOUR-PROJECT.vercel.app`.
+   Expect `20 of 21 sessions created` and `Forged CF-Connecting-IP: refused`.
+3. While it holds them, run the same command with `--one` on a different network (a phone hotspot).
+   Expect `welcome`.
+4. If any answer differs, set `BRIDGE_TRUST_PROXY=false` again.
+
+This is only for a public web service behind Cloudflare. A paid service that also takes
+private-network traffic receives that header from its callers unchecked.
 
 Render free services sleep after 15 minutes without inbound traffic, can restart at any time, and have ephemeral filesystems. Active WebSocket messages may keep a connection awake, but idle service cold starts and restarts remain expected. In-memory pairing sessions are lost on restart:
 - https://render.com/docs/free
 - https://render.com/docs/websocket
 
+## Before opening it to the public
+
+| Issue | State | Effect |
+| --- | --- | --- |
+| M1, session exhaustion | Open with this configuration; fixed in code for verified addresses | Addresses are unknown (`BRIDGE_TRUST_PROXY=false`), so limits are shared: one client used up the create limit (about 300) and the next visitor was refused. Held sessions can fill the table of 5000 |
+| M2, shared rate limit | Open in this configuration | A flood locks everyone out while it lasts |
+| L6, relay abuse | Open; not exposed while TURN is unset | With TURN set, 40 of 40 new sessions received credentials |
+| Cold start | Handled, untested on Render | The page says it is still reaching the server and retries for 90 s |
+| Trusted proxy | Untested on Render | [The check](#turning-on-per-visitor-limits) has not been run |
+
+Never set `BRIDGE_DISCOVERY=server` on a public server: every visitor would see every other.
+
 ## Honest free-tier limitations
 
 - This is a limited test deployment, not reliable 24/7 production hosting.
-- First connections after idle may wait for a cold start.
-- Render restarts can discard active in-memory pairing sessions.
-- No public TURN relay is included. STUN-assisted direct connections are best-effort; restrictive NATs/firewalls may prevent connections.
+- Render restarts and sleep discard pairing sessions, which live in memory.
+- No public TURN relay. Restrictive networks will prevent connections.
 - Free-tier quotas can pause or restrict service.
 - Vercel Hobby is for personal, non-commercial use; review its terms before a commercial launch.
 
 ## Pre-deploy checks
 
-- [ ] Add explicit configurable WebSocket endpoint support to both session and radar clients.
-- [ ] Add the configured Render HTTPS/WSS origin to the frontend CSP.
-- [ ] Set exact `BRIDGE_ALLOWED_ORIGINS` on Render.
-- [ ] Set `NEXT_PUBLIC_BRIDGE_SERVER_URL` on Vercel before build.
-- [ ] Verify Render health check returns 200.
-- [ ] Test pairing from separate networks and reject an unapproved Origin.
-- [ ] Test Render restart while paired and verify recovery behaviour.
-- [ ] Test direct WebRTC transfer on multiple networks; document failures without TURN.
-- [ ] Keep radar disabled and public TURN unconfigured.
-- [ ] Run lint, type checks, unit tests, Rust tests and production build.
-- [ ] Complete physical-device checks before claiming platform-wide compatibility.
+Done locally (page and signalling server on different origins, the server behind TLS):
+
+- [x] Session and radar sockets use the configured server.
+- [x] Content Security Policy names only that server.
+- [x] `/health` answers, the upgrade succeeds, another origin gets 403.
+
+On the real services:
+
+- [ ] Set `BRIDGE_ALLOWED_ORIGINS` on Render and `NEXT_PUBLIC_BRIDGE_SERVER_URL` on Vercel.
+- [ ] `/health` returns 200; an unapproved origin is refused.
+- [ ] Pair from the same network and from separate networks; record failures.
+- [ ] Restart the Render service while paired; try again after it has slept.
+- [ ] Radar unavailable and no TURN credentials issued.
+- [ ] Physical-device checks ([BROWSER_COMPATIBILITY.md](BROWSER_COMPATIBILITY.md)).
 
 ## Upgrade path
 

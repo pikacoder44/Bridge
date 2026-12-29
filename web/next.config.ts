@@ -1,6 +1,11 @@
 import type { NextConfig } from "next";
+import { backend } from "./lib/server-url";
 
 const dev = process.env.NODE_ENV === "development";
+const external = backend(process.env.NEXT_PUBLIC_BRIDGE_SERVER_URL);
+// Vercel cannot reach a server on its own loopback, and an HTTPS page cannot open ws:.
+if (process.env.VERCEL && !external?.ws.startsWith("wss:"))
+  throw new Error("Set NEXT_PUBLIC_BRIDGE_SERVER_URL to an https:// address for a Vercel build.");
 
 // Next.js inlines its bootstrap scripts, hence 'unsafe-inline'; its dev overlay needs eval.
 const csp = [
@@ -8,7 +13,7 @@ const csp = [
   `script-src 'self' 'unsafe-inline'${dev ? " 'unsafe-eval'" : ""}`,
   "style-src 'self' 'unsafe-inline'",
   "img-src 'self' data: blob:",
-  "connect-src 'self'",
+  ["connect-src 'self'", external?.http, external?.ws].filter(Boolean).join(" "),
   "object-src 'none'",
   "base-uri 'none'",
   "form-action 'self'",
@@ -28,8 +33,10 @@ const nextConfig: NextConfig = {
       },
     },
   },
-  // Same-origin signalling: the browser only ever talks to this host. Baked in at build time.
+  // Same-origin signalling, unless an external server is configured, which the browser then
+  // calls directly. Baked in at build time.
   async rewrites() {
+    if (external) return [];
     const server = process.env.BRIDGE_SERVER_URL || "http://127.0.0.1:8080";
     return ["/ws", "/health"].map((source) => ({
       source,

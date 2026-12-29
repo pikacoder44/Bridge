@@ -11,6 +11,7 @@ import {
   type ServerMessage,
   type Signal,
 } from "./protocol";
+import { websocketUrl } from "./server-url";
 import { canSaveToDisk } from "./sink";
 import {
   addHistory,
@@ -45,6 +46,8 @@ const savedSchema = z.record(
 const NAME_KEY = "bridge.name";
 const BACKOFF_MS = [500, 1000, 2000, 4000, 8000, 15000];
 const WELCOME_TIMEOUT_MS = 10_000;
+/** How long to keep trying for a first answer. A sleeping free host takes about a minute to start. */
+const WAKE_MS = 90_000;
 /** How long one connection attempt may take before the next one. */
 const ATTEMPT_MS = 15_000;
 /** "disconnected" often heals by itself within this. */
@@ -131,6 +134,8 @@ export class BridgeSession implements Bridge {
   #welcomeTimer?: ReturnType<typeof setTimeout>;
   #turnTimer?: ReturnType<typeof setTimeout>;
   #attempts = 0;
+  /** When to stop waiting for the server's first answer. */
+  #giveUpAt = 0;
   #joining?: string;
   #renamed = false;
   #hiddenAt = 0;
@@ -155,6 +160,7 @@ export class BridgeSession implements Bridge {
     this.#start();
     this.#teardown("You disconnected.", true);
     this.#set({ phase: { name: "creating" } });
+    this.#giveUpAt = Date.now() + WAKE_MS;
     this.#open({ type: "create", name: this.#snapshot.self.name });
   };
 
@@ -178,6 +184,7 @@ export class BridgeSession implements Bridge {
     this.#teardown("You disconnected.", true);
     this.#joining = code;
     this.#set({ phase: { name: "joining" } });
+    this.#giveUpAt = Date.now() + WAKE_MS;
     this.#open({ type: "join", code, name: this.#snapshot.self.name });
   };
 
@@ -339,6 +346,7 @@ export class BridgeSession implements Bridge {
     if (this.#token) {
       this.#saved = parse(savedSchema, read("sessionStorage", MEMBERS_KEY) ?? "") ?? {};
       this.#set({ phase: { name: "joining" } });
+      this.#giveUpAt = Date.now() + WAKE_MS;
       this.#reconnectSocket();
     }
   }
@@ -384,10 +392,9 @@ export class BridgeSession implements Bridge {
 
   #open(first: ClientMessage) {
     this.#closeSocket();
-    const scheme = location.protocol === "https:" ? "wss" : "ws";
-    const socket = new WebSocket(`${scheme}://${location.host}/ws`);
+    const socket = new WebSocket(websocketUrl("/ws"));
     this.#socket = socket;
-    this.#welcomeTimer = setTimeout(() => this.#onSocketLost(), WELCOME_TIMEOUT_MS);
+    this.#welcomeTimer = setTimeout(() => this.#onSocketLost(first), WELCOME_TIMEOUT_MS);
     const greet = () => {
       if (socket === this.#socket) socket.send(JSON.stringify(first));
     };
@@ -397,7 +404,7 @@ export class BridgeSession implements Bridge {
       if (preparing) void preparing.then(greet);
       else greet();
     };
-    socket.onclose = () => this.#onSocketLost();
+    socket.onclose = () => this.#onSocketLost(first);
     socket.onmessage = ({ data }) => {
       if (socket !== this.#socket) return;
       const message = parse(serverMessageSchema, data);
@@ -424,18 +431,29 @@ export class BridgeSession implements Bridge {
     if (this.#token) this.#open({ type: "resume", resumeToken: this.#token });
   }
 
-  #onSocketLost() {
+  #onSocketLost(first: ClientMessage) {
     this.#closeSocket();
     const { phase } = this.#snapshot;
+    const late = Date.now() >= this.#giveUpAt;
+    const retryIn = (again: () => void) => {
+      const delay = BACKOFF_MS[Math.min(this.#attempts++, BACKOFF_MS.length - 1)];
+      this.#retry = setTimeout(again, delay * (0.8 + Math.random() * 0.4));
+    };
     if (this.#token && (phase.name === "session" || phase.name === "joining")) {
       // After a reload with no server, stop waiting; the token stays for the next try.
-      if (phase.name === "joining" && this.#attempts >= 3)
+      if (phase.name === "joining" && late)
         return this.#set({ phase: { name: "idle", error: UNREACHABLE } });
-      const delay = BACKOFF_MS[Math.min(this.#attempts++, BACKOFF_MS.length - 1)];
-      this.#retry = setTimeout(() => this.#reconnectSocket(), delay * (0.8 + Math.random() * 0.4));
-      if (phase.name === "session") this.#set({ server: "reconnecting" });
+      retryIn(() => this.#reconnectSocket());
+      this.#set(
+        phase.name === "session"
+          ? { server: "reconnecting" }
+          : { phase: { name: "joining", slow: true } },
+      );
     } else if (phase.name === "creating" || phase.name === "joining") {
-      this.#fail(UNREACHABLE);
+      if (late) return this.#fail(UNREACHABLE);
+      // The same request again. If only the answer was lost, the server drops that session itself.
+      retryIn(() => this.#open(first));
+      this.#set({ phase: { name: phase.name, slow: true } });
     }
   }
 

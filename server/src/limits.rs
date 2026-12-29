@@ -147,21 +147,46 @@ fn expire(clients: &mut HashMap<IpAddr, Bucket>, rate: Rate) {
     });
 }
 
-/// The address the trusted proxy saw: the last `X-Forwarded-For` entry, because earlier ones are
-/// whatever the client sent. IPv6 is grouped by /64, which one household usually owns entirely.
-pub fn client_address(headers: &HeaderMap, trust_proxy: bool) -> Option<IpAddr> {
+/// The header the trusted proxy uses to name the visitor.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ClientIpHeader {
+    /// The last entry counts, because earlier ones are whatever the client sent.
+    XForwardedFor,
+    /// One address, set by Cloudflare. For hosts behind it, such as Render's public web services,
+    /// where the last `X-Forwarded-For` entry is one of the host's own balancers.
+    CfConnectingIp,
+}
+
+/// The address the trusted proxy saw, or None if it cannot be verified. IPv6 is grouped by /64,
+/// which one household usually owns entirely.
+pub fn client_address(
+    headers: &HeaderMap,
+    trust_proxy: bool,
+    header: ClientIpHeader,
+) -> Option<IpAddr> {
     if !trust_proxy {
         return None;
     }
-    let value = headers.get_all("x-forwarded-for").iter().next_back()?;
-    let address: IpAddr = value
-        .to_str()
-        .ok()?
-        .rsplit(',')
-        .next()?
-        .trim()
-        .parse()
-        .ok()?;
+    let value = match header {
+        ClientIpHeader::XForwardedFor => headers
+            .get_all("x-forwarded-for")
+            .iter()
+            .next_back()?
+            .to_str()
+            .ok()?
+            .rsplit(',')
+            .next()?,
+        ClientIpHeader::CfConnectingIp => {
+            let mut values = headers.get_all("cf-connecting-ip").iter();
+            let value = values.next()?.to_str().ok()?;
+            // Two of them means something other than Cloudflare added one.
+            if values.next().is_some() {
+                return None;
+            }
+            value
+        }
+    };
+    let address: IpAddr = value.trim().parse().ok()?;
     // Else every IPv4-mapped address would fall into the same /64.
     Some(match address.to_canonical() {
         IpAddr::V6(v6) => IpAddr::V6(Ipv6Addr::from(u128::from(v6) & (u128::MAX << 64))),
@@ -197,9 +222,31 @@ mod tests {
             "x-forwarded-for",
             "2.2.2.2, 2001:db8::1:2:3".parse().expect("header"),
         );
-        assert_eq!(client_address(&headers, false), None);
-        assert_eq!(client_address(&headers, true), "2001:db8::".parse().ok());
+        let read = |headers: &HeaderMap, trust| {
+            client_address(headers, trust, ClientIpHeader::XForwardedFor)
+        };
+        assert_eq!(read(&headers, false), None);
+        assert_eq!(read(&headers, true), "2001:db8::".parse().ok());
         headers.append("x-forwarded-for", "::ffff:3.3.3.3".parse().expect("header"));
-        assert_eq!(client_address(&headers, true), "3.3.3.3".parse().ok());
+        assert_eq!(read(&headers, true), "3.3.3.3".parse().ok());
+    }
+
+    #[test]
+    fn the_cloudflare_header_must_be_one_address() {
+        let read = |values: &[&str]| {
+            let mut headers = HeaderMap::new();
+            headers.append("x-forwarded-for", "9.9.9.9".parse().expect("header"));
+            for value in values {
+                headers.append("cf-connecting-ip", value.parse().expect("header"));
+            }
+            client_address(&headers, true, ClientIpHeader::CfConnectingIp)
+        };
+        assert_eq!(read(&["1.1.1.1"]), "1.1.1.1".parse().ok());
+        assert_eq!(read(&["2001:db8::1:2:3"]), "2001:db8::".parse().ok());
+        // Unverifiable: never fall back to what else the request claims.
+        assert_eq!(read(&[]), None);
+        assert_eq!(read(&["1.1.1.1, 2.2.2.2"]), None);
+        assert_eq!(read(&["1.1.1.1", "2.2.2.2"]), None);
+        assert_eq!(read(&["unknown"]), None);
     }
 }

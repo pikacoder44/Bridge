@@ -21,7 +21,7 @@ use tokio::{sync::Semaphore, time::interval};
 use tower_http::trace::TraceLayer;
 
 pub use config::{Config, Discovery};
-pub use limits::{Limit, Rate};
+pub use limits::{ClientIpHeader, Limit, Rate};
 
 use crate::{
     limits::{Limiter, Open},

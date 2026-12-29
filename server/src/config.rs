@@ -10,7 +10,7 @@ use sha1::Sha1;
 use uuid::Uuid;
 
 use crate::{
-    limits::{Limit, Rate},
+    limits::{ClientIpHeader, Limit, Rate},
     protocol::IceServer,
 };
 
@@ -33,8 +33,9 @@ pub struct Config {
     pub stun_urls: Vec<String>,
     pub turn_urls: Vec<String>,
     pub turn_secret: String,
-    /// Whether `X-Forwarded-For` names the client. Only true behind a proxy that sets it.
+    /// Whether `client_ip_header` names the client. Only true behind a proxy that sets it.
     pub trust_proxy: bool,
+    pub client_ip_header: ClientIpHeader,
     pub code_ttl: Duration,
     /// How long a member whose socket dropped keeps its place.
     pub grace: Duration,
@@ -51,6 +52,8 @@ pub struct Config {
     pub enter_within: Duration,
     pub max_connections: usize,
     pub max_sessions: usize,
+    /// Sessions one client address may have open. Only applies when the address is known.
+    pub max_sessions_per_client: usize,
     /// Messages one socket may send.
     pub messages: Rate,
     /// New sockets.
@@ -79,6 +82,7 @@ impl Default for Config {
             turn_urls: vec![],
             turn_secret: String::new(),
             trust_proxy: false,
+            client_ip_header: ClientIpHeader::XForwardedFor,
             code_ttl: Duration::from_secs(600),
             grace: Duration::from_secs(300),
             unjoined_grace: Duration::from_secs(60),
@@ -92,6 +96,8 @@ impl Default for Config {
             enter_within: Duration::from_secs(10),
             max_connections: 10_000,
             max_sessions: 5_000,
+            // Pairing takes one; the rest is for households and offices behind one address.
+            max_sessions_per_client: 20,
             // A full six-device handshake is a few hundred messages.
             messages: Rate {
                 burst: 500,
@@ -143,11 +149,7 @@ impl Default for Config {
 impl Config {
     pub fn from_env() -> Result<Self, String> {
         let mut config = Self::default();
-        if let Some(bind) = var("BRIDGE_BIND") {
-            config.bind = bind.parse().map_err(|_| {
-                format!("BRIDGE_BIND is not an address like 127.0.0.1:8080: {bind}")
-            })?;
-        }
+        config.bind = bind_address(var("BRIDGE_BIND"), var("PORT"), config.bind)?;
         if let Some(origins) = var("BRIDGE_ALLOWED_ORIGINS") {
             config.allowed_origins = list(&origins);
         }
@@ -162,6 +164,17 @@ impl Config {
                 "true" => true,
                 "false" => false,
                 _ => return Err(format!("BRIDGE_TRUST_PROXY must be true or false: {trust}")),
+            };
+        }
+        if let Some(header) = var("BRIDGE_CLIENT_IP_HEADER") {
+            config.client_ip_header = match header.trim().to_ascii_lowercase().as_str() {
+                "x-forwarded-for" => ClientIpHeader::XForwardedFor,
+                "cf-connecting-ip" => ClientIpHeader::CfConnectingIp,
+                _ => {
+                    return Err(format!(
+                        "BRIDGE_CLIENT_IP_HEADER must be x-forwarded-for or cf-connecting-ip: {header}"
+                    ));
+                }
             };
         }
         if let Some(discovery) = var("BRIDGE_DISCOVERY") {
@@ -209,6 +222,27 @@ impl Config {
     }
 }
 
+/// `BRIDGE_BIND` if set. Otherwise `PORT`, which hosts such as Render assign and reach from
+/// outside the machine, so it means every interface. Otherwise `local`.
+fn bind_address(
+    bind: Option<String>,
+    port: Option<String>,
+    local: SocketAddr,
+) -> Result<SocketAddr, String> {
+    if let Some(bind) = bind {
+        return bind
+            .parse()
+            .map_err(|_| format!("BRIDGE_BIND is not an address like 127.0.0.1:8080: {bind}"));
+    }
+    match port {
+        Some(port) => match port.trim().parse::<u16>() {
+            Ok(port) => Ok(SocketAddr::from(([0, 0, 0, 0], port))),
+            Err(_) => Err(format!("PORT is not a port number: {port}")),
+        },
+        None => Ok(local),
+    }
+}
+
 fn turn_password(secret: &str, username: &str) -> String {
     let mut mac =
         Hmac::<Sha1>::new_from_slice(secret.as_bytes()).expect("HMAC accepts a key of any length");
@@ -244,6 +278,22 @@ mod tests {
     #[test]
     fn ice_servers_are_empty_until_configured() {
         assert!(Config::default().ice_servers().is_empty());
+    }
+
+    #[test]
+    fn bind_prefers_bridge_bind_then_port_then_loopback() {
+        let local = Config::default().bind;
+        let bind = |b: Option<&str>, p: Option<&str>| {
+            bind_address(b.map(Into::into), p.map(Into::into), local).map(|a| a.to_string())
+        };
+        assert_eq!(bind(None, None), Ok("127.0.0.1:8080".into()));
+        assert_eq!(bind(None, Some("10000")), Ok("0.0.0.0:10000".into()));
+        assert_eq!(
+            bind(Some("127.0.0.1:9000"), Some("10000")),
+            Ok("127.0.0.1:9000".into())
+        );
+        assert!(bind(None, Some("http")).is_err());
+        assert!(bind(Some("localhost"), None).is_err());
     }
 
     #[test]

@@ -1,0 +1,2 @@
+# A Windows checkout would otherwise get CRLF line endings, which the format check rejects.
+* text=auto eol=lf

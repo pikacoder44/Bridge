@@ -61,7 +61,7 @@ bidi characters; the server rejects others with `bad-message`.
 | `resume-failed` | open | Unknown or expired token |
 | `peer-unavailable` | open | `signal` to a member who is offline or unknown |
 | `expired` | closes | Nobody joined before the code expired |
-| `too-many-attempts` | closes | 5 failed joins/resumes, or message budget spent |
+| `too-many-attempts` | closes | 5 failed joins/resumes, message budget spent, a rate limit, or no room for another session (in all, or for this address) |
 | `bad-message` | closes | Malformed, or not valid in this state |
 
 `data` (validated by the receiving browser):

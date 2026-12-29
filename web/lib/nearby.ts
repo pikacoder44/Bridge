@@ -7,6 +7,7 @@ import {
   type PresenceMessage,
   type PresenceRequest,
 } from "./protocol";
+import { websocketUrl } from "./server-url";
 import type { DeviceKind, InvitationState, Radar, RadarDevice, Snapshot } from "./types";
 
 const VISIBLE_KEY = "bridge.discoverable";
@@ -214,8 +215,7 @@ export class Nearby {
   #connect() {
     this.#close();
     this.#set({ status: "connecting" });
-    const scheme = location.protocol === "https:" ? "wss" : "ws";
-    const socket = new WebSocket(`${scheme}://${location.host}/ws`);
+    const socket = new WebSocket(websocketUrl("/ws"));
     this.#socket = socket;
     this.#answerTimer = setTimeout(() => this.#lost(), ANSWER_TIMEOUT_MS);
     socket.onopen = () => this.#announce();

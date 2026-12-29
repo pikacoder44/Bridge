@@ -9,7 +9,7 @@ class FakeSocket {
   onopen: (() => void) | null = null;
   onclose: (() => void) | null = null;
   onmessage: ((event: { data: string }) => void) | null = null;
-  constructor() {
+  constructor(readonly url = "") {
     FakeSocket.all.push(this);
   }
   send(data: string) {
@@ -165,6 +165,15 @@ describe("BridgeSession", () => {
     expect(new BridgeSession().getSnapshot()).toBe(INITIAL);
   });
 
+  it("connects to its own host, or to the configured signalling server", () => {
+    session.create();
+    expect(socket().url).toBe("ws://bridge.test/ws");
+    vi.stubEnv("NEXT_PUBLIC_BRIDGE_SERVER_URL", "https://signal.example");
+    session.create();
+    expect(socket().url).toBe("wss://signal.example/ws");
+    vi.unstubAllEnvs();
+  });
+
   it("resumes with the latest token after the socket drops, and forgets it on leave", () => {
     session.create();
     socket().onopen!();
@@ -206,10 +215,45 @@ describe("BridgeSession", () => {
       error: expect.stringContaining("does not match"),
     });
     session.create();
-    vi.advanceTimersByTime(10_000);
+    vi.advanceTimersByTime(120_000);
     expect(session.getSnapshot().phase).toMatchObject({
       error: expect.stringContaining("Could not reach"),
     });
+  });
+
+  it("keeps trying while a sleeping server starts, and says so", () => {
+    session.create();
+    socket().onclose!();
+    expect(session.getSnapshot().phase).toEqual({ name: "creating", slow: true });
+    vi.advanceTimersByTime(45_000);
+    socket().onopen!();
+    expect(socket().sent).toMatchObject([{ type: "create" }]);
+    socket().receive(welcome("awake"));
+    expect(session.getSnapshot().phase.name).toBe("session");
+    const opened = FakeSocket.all.length;
+    vi.advanceTimersByTime(120_000);
+    expect(FakeSocket.all).toHaveLength(opened);
+  });
+
+  it("stops trying after a bounded wait, or when cancelled", () => {
+    session.join("ABCD-EFGH");
+    vi.advanceTimersByTime(120_000);
+    expect(session.getSnapshot().phase).toMatchObject({
+      name: "idle",
+      error: expect.stringContaining("Could not reach"),
+    });
+    const gaveUp = FakeSocket.all.length;
+    vi.advanceTimersByTime(600_000);
+    expect(FakeSocket.all).toHaveLength(gaveUp);
+    expect(gaveUp).toBeLessThan(15);
+
+    session.create();
+    socket().onclose!();
+    session.leave();
+    const cancelled = FakeSocket.all.length;
+    vi.advanceTimersByTime(600_000);
+    expect(FakeSocket.all).toHaveLength(cancelled);
+    expect(session.getSnapshot().phase).toEqual({ name: "idle" });
   });
 
   it("names a device from its user agent", () => {

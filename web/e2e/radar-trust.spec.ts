@@ -94,9 +94,11 @@ const test = base.extend<{ open: Open }>({
       let context: playwright.BrowserContext;
       const start = async () => {
         const executablePath = engine === "webkit" ? process.env.BRIDGE_E2E_WEBKIT_EXEC : undefined;
+        const channel = engine === "chromium" ? process.env.BRIDGE_E2E_CHANNEL : undefined;
         context = await playwright[engine]
           .launchPersistentContext(profile, {
             executablePath,
+            channel,
             baseURL,
             ignoreHTTPSErrors: true,
             ...options,
@@ -204,8 +206,9 @@ const choose = (from: Device, name: string, buffer: Buffer) =>
     .getByLabel("Files to send")
     .setInputFiles({ name, mimeType: "application/octet-stream", buffer });
 
-async function arrived(to: Device, name: string, buffer: Buffer) {
-  await expect.poll(() => to.downloads.map((d) => d.suggestedFilename())).toContain(name);
+async function arrived(to: Device, name: string, buffer: Buffer, timeout = 5_000) {
+  const names = () => to.downloads.map((d) => d.suggestedFilename());
+  await expect.poll(names, { timeout }).toContain(name);
   const download = to.downloads.find((d) => d.suggestedFilename() === name)!;
   expect((await readFile(await download.path())).equals(buffer), `${name} bytes`).toBe(true);
 }
@@ -286,11 +289,13 @@ const link = ({ page }: Device) =>
   page.evaluate(() => {
     const { rtc } = window as unknown as { rtc: Rtc };
     const pc = rtc.connections.at(-1)!;
-    const sdp = pc.localDescription?.sdp ?? "";
+    // Between replacements the latest one may be closed, where Firefox throws on its description.
+    const local = pc.signalingState === "closed" ? null : pc.localDescription;
+    const sdp = local?.sdp ?? "";
     return {
       count: rtc.connections.length,
       certified: rtc.certified,
-      offers: pc.localDescription?.type === "offer",
+      offers: local?.type === "offer",
       open: pc.connectionState === "connected",
       closed: rtc.connections.slice(0, -1).every((old) => old.signalingState === "closed"),
       fingerprint: /a=fingerprint:(.+)/.exec(sdp)?.[1].trim(),
@@ -484,12 +489,15 @@ for (const [a, b] of REPLACED)
     await sender.page.evaluate("window.holdFrom = 5_500_000");
     await choose(sender, "big.bin", big);
     await button(receiver.page, "Accept big.bin").click();
-    await expect.poll(() => receiver.page.evaluate("window.blocks")).toBeGreaterThanOrEqual(5);
+    await expect
+      .poll(() => receiver.page.evaluate("window.blocks"), { timeout: 30_000 })
+      .toBeGreaterThanOrEqual(5);
     await mute(sender);
     await mute(receiver);
     await sender.page.evaluate("window.holdFrom = undefined");
     await replace(receiver, sender);
-    await arrived(receiver, "big.bin", big);
+    // 15 MB still to move, which on a loaded machine has taken longer than the default.
+    await arrived(receiver, "big.bin", big, 30_000);
     await expect(sender.page.getByTestId("transfer").filter({ hasText: "big.bin" })).toContainText(
       "delivered",
     );

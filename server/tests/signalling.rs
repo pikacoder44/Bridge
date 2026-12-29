@@ -6,7 +6,7 @@ use axum::{
     body::Body,
     http::{Request, StatusCode},
 };
-use bridge_server::{Config, Discovery, Limit, Rate, app};
+use bridge_server::{ClientIpHeader, Config, Discovery, Limit, Rate, app};
 use futures_util::{SinkExt, StreamExt};
 use serde_json::{Value, json};
 use tokio::{net::TcpStream, time::sleep};
@@ -1116,4 +1116,94 @@ async fn one_scope_lists_at_most_fifty() {
     assert_eq!(watcher.devices.as_array().unwrap().len(), 50);
     send(&mut watcher.socket, announcement("Watcher", true)).await;
     expect_error(&mut watcher.socket, "too-many-attempts").await;
+}
+
+/// Behind a proxy that names visitors in `client_ip_header`, each allowed two sessions.
+fn proxied(client_ip_header: ClientIpHeader) -> Config {
+    Config {
+        trust_proxy: true,
+        client_ip_header,
+        max_sessions_per_client: 2,
+        ..Config::default()
+    }
+}
+
+/// Asks for a session as a request carrying `header`; the socket and the server's answer.
+async fn create_as(url: &str, header: &'static str, value: &'static str) -> (Socket, Value) {
+    let mut socket = open_with(url, header, value).await.unwrap();
+    send(&mut socket, json!({ "type": "create", "name": "Host" })).await;
+    let reply = receive(&mut socket).await.expect("socket closed");
+    (socket, reply)
+}
+
+#[tokio::test]
+async fn one_visitor_cannot_use_up_anothers_sessions() {
+    let url = start(Config {
+        max_sessions: 3,
+        ..proxied(ClientIpHeader::CfConnectingIp)
+    })
+    .await;
+    let ip = "cf-connecting-ip";
+    let (mut first, one) = create_as(&url, ip, "1.1.1.1").await;
+    let (second, two) = create_as(&url, ip, "1.1.1.1").await;
+    assert_eq!(
+        (&one["type"], &two["type"]),
+        (&json!("welcome"), &json!("welcome"))
+    );
+    let (_, refused) = create_as(&url, ip, "1.1.1.1").await;
+    assert_eq!(refused["code"], "too-many-attempts");
+    // The table has three places: the first visitor could not take the last one.
+    let (_other, welcome) = create_as(&url, ip, "2.2.2.2").await;
+    assert_eq!(welcome["type"], "welcome");
+
+    // Dropping the socket keeps the session for its grace period, so it still counts.
+    drop(second);
+    sleep(Duration::from_millis(100)).await;
+    let (_, refused) = create_as(&url, ip, "1.1.1.1").await;
+    assert_eq!(refused["code"], "too-many-attempts");
+
+    // Leaving gives the place back.
+    send(&mut first, json!({ "type": "leave" })).await;
+    assert_eq!(receive(&mut first).await, None);
+    let (_socket, welcome) = create_as(&url, ip, "1.1.1.1").await;
+    assert_eq!(welcome["type"], "welcome");
+}
+
+#[tokio::test]
+async fn forged_forwarded_entries_buy_no_extra_sessions() {
+    let url = start(proxied(ClientIpHeader::XForwardedFor)).await;
+    let header = "x-forwarded-for";
+    let _one = create_as(&url, header, "7.7.7.1, 1.1.1.1").await;
+    let _two = create_as(&url, header, "7.7.7.2, 10.0.0.1, 1.1.1.1").await;
+    let (_, refused) = create_as(&url, header, "7.7.7.3, 1.1.1.1").await;
+    assert_eq!(refused["code"], "too-many-attempts");
+    // Claiming to be someone in front of the real address costs them nothing.
+    let (_socket, welcome) = create_as(&url, header, "1.1.1.1, 2.2.2.2").await;
+    assert_eq!(welcome["type"], "welcome");
+}
+
+#[tokio::test]
+async fn unverified_addresses_share_the_limits_and_get_no_allowance() {
+    // Not trusted, and trusted but without the header that is trusted.
+    for config in [
+        Config {
+            trust_proxy: false,
+            ..proxied(ClientIpHeader::CfConnectingIp)
+        },
+        proxied(ClientIpHeader::CfConnectingIp),
+    ] {
+        let header = if config.trust_proxy {
+            "x-forwarded-for"
+        } else {
+            "cf-connecting-ip"
+        };
+        let url = start(config).await;
+        let mut held = vec![];
+        for _ in 0..3 {
+            let (socket, welcome) = create_as(&url, header, "1.1.1.1").await;
+            // A per-visitor cap here would be one cap for every visitor together.
+            assert_eq!(welcome["type"], "welcome");
+            held.push(socket);
+        }
+    }
 }

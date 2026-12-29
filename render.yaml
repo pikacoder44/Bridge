@@ -1,20 +1,22 @@
 # Free experimental signalling service. Not an always-on production guarantee.
+# Render assigns PORT, and the server then listens on 0.0.0.0. Do not set BRIDGE_BIND here.
 services:
   - type: web
     name: bridge-signalling
     runtime: rust
     rootDir: server
-    buildCommand: cargo build --release
+    buildCommand: cargo build --release --locked
     startCommand: ./target/release/bridge-server
     healthCheckPath: /health
     plan: free
     envVars:
-      - key: BRIDGE_BIND
-        value: 0.0.0.0:10000
       - key: BRIDGE_ALLOWED_ORIGINS
         sync: false
+      # Quoted: a bare off can be read as the boolean false, which the server refuses.
       - key: BRIDGE_DISCOVERY
-        value: off
+        value: "off"
+      # Per-visitor limits stay off until checked on the real service:
+      # docs/PRODUCTION_DEPLOYMENT.md, "Turning on per-visitor limits".
       - key: BRIDGE_TRUST_PROXY
         value: "false"
       - key: RUST_LOG

@@ -110,7 +110,7 @@ What remains:
 | --- | --- | --- | --- |
 | H1 | High | Safety codes could be made to match | Fixed |
 | H2 | High | TURN relay reached private addresses | Fixed for the ranges probed |
-| M1 | Medium | One client can stop everyone pairing | **Partly fixed** |
+| M1 | Medium | One client can stop everyone pairing | Fixed where addresses are verified; **open on Render as configured** |
 | M2 | Medium | The default rate limit is shared | Fixed behind the HTTPS front; accepted otherwise |
 | M3 | Medium | A trusted `X-Forwarded-For` could be forged | Fixed behind the HTTPS front; documented otherwise |
 | L1 | Low | Codes and tokens in trace logs | Fixed |
@@ -162,15 +162,32 @@ Still allowed, so check before exposing a relay:
   `--denied-peer-ip` for your IPv6 prefix and public IPv4 address.
 - Everything on the address in `BRIDGE_TURN_ALLOW_IP`. Leave it unset on a public relay.
 
-### M1. Pairing denial of service: partly fixed
+### M1. Pairing denial of service: open while addresses are unverified
 
 Sockets that never enter are closed after 10 s; a dropped session nobody joined ends after 60 s;
 such a session ends 30 minutes after `create` however often its code is renewed; `invite` is rate
 limited; with trusted addresses one address holds at most 100 sockets. Socket tests pass.
 
-Remaining: without trusted addresses one client can hold up to 5000 sessions for 30 minutes at a
-time. A session someone joined (the attacker's second socket is enough) has no lifetime limit while
-its sockets stay open. About 50 addresses can fill the session table despite the per-address cap.
+With a verified address (`BRIDGE_TRUST_PROXY=true`), one address may also have 20 sessions open,
+counting those nobody is connected to during their grace period. Signalling tests show a visitor at
+that limit leaving room for another, and forged `X-Forwarded-For` entries buying nothing. Verified
+means a proxy sets the header named by `BRIDGE_CLIENT_IP_HEADER`: the last `X-Forwarded-For` entry,
+or `CF-Connecting-IP`. A missing or malformed value leaves the address unknown.
+
+Not covered:
+
+- **Unknown addresses (the default, and `render.yaml` today).** There is no allowance, because all
+  visitors would share it. One client can hold up to 5000 sessions and use up the shared create
+  limit. Reproduced 2026-12-29 with the Render settings: one client held about 300 sessions before
+  the shared limit refused it, and a second client was then refused too.
+- **Many addresses.** About 250 can fill the table. An IPv6 /48 holds 65,536 of the /64s counted.
+- **Shared addresses.** Everyone behind one public address shares the 20.
+
+**Render.** Public web services sit behind Cloudflare, which writes `CF-Connecting-IP` and answers
+403 to a request that brings its own; free services receive no private-network traffic. The last
+`X-Forwarded-For` entry there is reported to be an internal balancer, so the default header would
+put every visitor in one allowance. These are Render's and third parties' statements, not measured
+here. The check is in [PRODUCTION_DEPLOYMENT.md](PRODUCTION_DEPLOYMENT.md#turning-on-per-visitor-limits).
 
 ### M2 and M3. Rate limits and `X-Forwarded-For`
 
@@ -217,6 +234,8 @@ also alter the page.
 
 Any socket that sends `create` gets 6-hour credentials under a new user name, so `user-quota` does
 not limit one person and about 30 of them can use up `total-quota=300`. There is no bandwidth cap.
+Confirmed 2026-12-29: 40 of 40 new sessions from one client received credentials. Not exposed by
+`render.yaml`, which configures no TURN.
 Before a public relay, limit `create` per address at the proxy, set `--bps-capacity`, and watch
 traffic.
 
@@ -240,7 +259,8 @@ traffic.
 
 - Serve over HTTPS. Set `BRIDGE_ALLOWED_ORIGINS` to the public URL.
 - Route `/ws` through a proxy that limits rate and connections per client and overwrites or appends
-  `X-Forwarded-For`, then set `BRIDGE_TRUST_PROXY=true`. The local Caddy front is not meant for the
+  `X-Forwarded-For`, then set `BRIDGE_TRUST_PROXY=true`. On Render, see
+  [PRODUCTION_DEPLOYMENT.md](PRODUCTION_DEPLOYMENT.md#turning-on-per-visitor-limits). The local Caddy front is not meant for the
   internet.
 - For a relay: enable TLS, deny your own public addresses and IPv6 prefix, leave
   `BRIDGE_TURN_ALLOW_IP` unset, cap bandwidth.

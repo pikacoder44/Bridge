@@ -34,6 +34,7 @@ the tests).
 | Variable | Effect |
 | --- | --- |
 | `BRIDGE_E2E_PEER=firefox` | In `bridge.spec.ts`, every device except the first is Firefox |
+| `BRIDGE_E2E_CHANNEL=chrome` or `msedge` | An installed Chrome or Edge in place of the bundled Chromium |
 | `BRIDGE_E2E_RELAY=1` | Adds the relay tests; `compat.spec.ts` pairs use the relay only. Coturn must run |
 | `BRIDGE_E2E_RESTART=1` | Adds the server restart test, see below |
 | `BRIDGE_E2E_WEBKIT_EXEC` | Launcher for WebKit, see below |

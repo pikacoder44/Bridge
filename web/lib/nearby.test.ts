@@ -10,7 +10,7 @@ class FakeSocket {
   onopen: (() => void) | null = null;
   onclose: (() => void) | null = null;
   onmessage: ((event: { data: string }) => void) | null = null;
-  constructor() {
+  constructor(readonly url = "") {
     FakeSocket.all.push(this);
   }
   send(data: string) {
@@ -103,6 +103,13 @@ describe("radar", () => {
     expect(radar()).toEqual({ visible: false, status: "off", devices: [] });
   });
 
+  it("connects to the configured signalling server", () => {
+    vi.stubEnv("NEXT_PUBLIC_BRIDGE_SERVER_URL", "https://signal.example");
+    session.setDiscoverable(true);
+    expect(socket().url).toBe("wss://signal.example/ws");
+    vi.unstubAllEnvs();
+  });
+
   it("is listed only while idle, and announces a new name", () => {
     const presence = appear();
     session.create();
@@ -187,7 +194,7 @@ describe("radar", () => {
   it("says why when no session can be made", () => {
     appear();
     session.ring("p");
-    vi.advanceTimersByTime(10_000);
+    vi.advanceTimersByTime(15_000);
     expect(radar().sent).toMatchObject({ state: "failed", reason: expect.any(String) });
   });
 
