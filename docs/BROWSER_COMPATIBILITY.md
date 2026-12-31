@@ -44,7 +44,7 @@ Class 5, any platform:
 
 ## Test evidence
 
-All on the one Linux machine, except "Windows 10" below. "Full" is every browser test with Linux
+All on the one Linux machine, except the two dated sections below. "Full" is every browser test with Linux
 WebKit; the three skipped are the relay and restart tests, which have their own rows.
 
 | Run | Passed | Failed | Skipped |
@@ -69,8 +69,25 @@ those waits were lengthened, and all four then passed in repeats.
 **WebKit startup.** "webkit trusts chromium: one way" failed once in a full Firefox run on the Linux
 machine: WebKit loaded the scripts in about 0.1 s, but Bridge took about 8 s to start while the disk
 was busy, and the test allowed 5 s. Unchanged, it then passed 16 of 16 on its own. The trust tests now
-wait up to 20 s for Bridge to start ([TESTING.md](TESTING.md)). Why WebKit starts slowly on a busy disk
-is not established, and this has not been run on Linux since the change.
+wait up to 20 s for Bridge to start ([TESTING.md](TESTING.md)). It has since passed 20 of 20 on GitHub's
+Linux machines, where the slow start was not provoked. Why WebKit starts slowly on a busy disk is not
+established.
+
+### GitHub Actions, Ubuntu 24.04, 2026-12-31
+
+The [first run](https://github.com/pikacoder44/Bridge/actions/runs/52990195145), with Playwright's
+Chromium, Firefox and WebKit. Later runs are on the repository's Actions page.
+
+| Run | Passed | Failed | Skipped |
+| --- | --- | --- | --- |
+| Full, bundled Chromium | 82 | 0 | 3 |
+| Full, Firefox as the second device in `bridge.spec.ts` | 81 | 1 | 3 |
+| Every test with WebKit in it | 19 | 0 | 0 |
+| "webkit trusts chromium: one way", 20 repeats | 20 | 0 | 0 |
+| Server restart | 1 | 0 | 0 |
+
+The failure was the sound test in Firefox: no note was played. These machines have no audio output, so
+CI has given them a silent one since.
 
 ### Windows 10, 2026-12-31
 
