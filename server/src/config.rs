@@ -46,13 +46,13 @@ pub struct Config {
     pub unjoined_lifetime: Duration,
     /// New codes one session may ask for.
     pub invites: Rate,
-    /// Open sockets per client address. Only applies when the address is known (`trust_proxy`).
+    /// Open sockets per visitor. Only applies when visitors can be told apart (`trust_proxy`).
     pub max_connections_per_client: usize,
     /// How long a socket may stay open without creating, joining or resuming.
     pub enter_within: Duration,
     pub max_connections: usize,
     pub max_sessions: usize,
-    /// Sessions one client address may have open. Only applies when the address is known.
+    /// Sessions one visitor may have open. Only applies when visitors can be told apart.
     pub max_sessions_per_client: usize,
     /// Messages one socket may send.
     pub messages: Rate,

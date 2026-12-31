@@ -9,7 +9,7 @@ use axum::{
 use bridge_server::{ClientIpHeader, Config, Discovery, Limit, Rate, app};
 use futures_util::{SinkExt, StreamExt};
 use serde_json::{Value, json};
-use tokio::{net::TcpStream, time::sleep};
+use tokio::{io::AsyncWriteExt, net::TcpStream, time::sleep};
 use tokio_tungstenite::{
     MaybeTlsStream, WebSocketStream, connect_async,
     tungstenite::{Error, Message, client::IntoClientRequest},
@@ -34,7 +34,7 @@ async fn open(url: &str) -> Socket {
 }
 
 /// Opens with one extra header; the HTTP status if refused.
-async fn open_with(url: &str, header: &'static str, value: &'static str) -> Result<Socket, u16> {
+async fn open_with(url: &str, header: &'static str, value: &str) -> Result<Socket, u16> {
     let mut request = url.into_client_request().unwrap();
     request.headers_mut().insert(header, value.parse().unwrap());
     match connect_async(request).await {
@@ -1129,8 +1129,11 @@ fn proxied(client_ip_header: ClientIpHeader) -> Config {
 }
 
 /// Asks for a session as a request carrying `header`; the socket and the server's answer.
-async fn create_as(url: &str, header: &'static str, value: &'static str) -> (Socket, Value) {
-    let mut socket = open_with(url, header, value).await.unwrap();
+async fn create_as(url: &str, header: &'static str, value: &str) -> (Socket, Value) {
+    create_on(open_with(url, header, value).await.unwrap()).await
+}
+
+async fn create_on(mut socket: Socket) -> (Socket, Value) {
     send(&mut socket, json!({ "type": "create", "name": "Host" })).await;
     let reply = receive(&mut socket).await.expect("socket closed");
     (socket, reply)
@@ -1183,27 +1186,208 @@ async fn forged_forwarded_entries_buy_no_extra_sessions() {
 }
 
 #[tokio::test]
-async fn unverified_addresses_share_the_limits_and_get_no_allowance() {
-    // Not trusted, and trusted but without the header that is trusted.
-    for config in [
-        Config {
-            trust_proxy: false,
-            ..proxied(ClientIpHeader::CfConnectingIp)
+async fn without_a_trusted_proxy_no_header_names_a_visitor() {
+    let url = start(Config {
+        trust_proxy: false,
+        attempts: Limit {
+            client: Rate {
+                burst: 100,
+                per_second: 0.0,
+            },
+            global: Rate {
+                burst: 3,
+                per_second: 0.0,
+            },
         },
-        proxied(ClientIpHeader::CfConnectingIp),
+        ..proxied(ClientIpHeader::CfConnectingIp)
+    })
+    .await;
+    let mut held = vec![];
+    // More than one visitor's allowance: a cap here would be one cap for everybody together.
+    for _ in 0..3 {
+        let (socket, welcome) = create_as(&url, "cf-connecting-ip", "1.1.1.1").await;
+        assert_eq!(welcome["type"], "welcome");
+        held.push(socket);
+    }
+    // Claiming to be someone new does not leave the shared limit.
+    for header in ["cf-connecting-ip", "x-forwarded-for"] {
+        let (_, refused) = create_as(&url, header, "2.2.2.2").await;
+        assert_eq!(refused["code"], "too-many-attempts");
+    }
+}
+
+#[tokio::test]
+async fn unverifiable_visitors_share_one_allowance_behind_a_trusted_proxy() {
+    for (trusted, other, bad) in [
+        (
+            ClientIpHeader::CfConnectingIp,
+            "x-forwarded-for",
+            ["unknown", "", "1.1.1.1, 2.2.2.2", "1.1.1.1:80"],
+        ),
+        (
+            ClientIpHeader::XForwardedFor,
+            "cf-connecting-ip",
+            ["unknown", "", "1.1.1.1,", "1.1.1.1:80"],
+        ),
     ] {
-        let header = if config.trust_proxy {
-            "x-forwarded-for"
-        } else {
-            "cf-connecting-ip"
+        let name = match trusted {
+            ClientIpHeader::CfConnectingIp => "cf-connecting-ip",
+            ClientIpHeader::XForwardedFor => "x-forwarded-for",
         };
-        let url = start(config).await;
-        let mut held = vec![];
-        for _ in 0..3 {
-            let (socket, welcome) = create_as(&url, header, "1.1.1.1").await;
-            // A per-visitor cap here would be one cap for every visitor together.
-            assert_eq!(welcome["type"], "welcome");
+        let url = start(proxied(trusted)).await;
+        // Missing, and named by a header that is not the trusted one.
+        let (_one, first) = create_on(open(&url).await).await;
+        let (_two, second) = create_as(&url, other, "3.3.3.3").await;
+        assert_eq!(
+            (&first["type"], &second["type"]),
+            (&json!("welcome"), &json!("welcome"))
+        );
+        for value in bad {
+            let (_, refused) = create_as(&url, name, value).await;
+            assert_eq!(refused["code"], "too-many-attempts", "{name}: {value:?}");
+        }
+        // Two values, where the header must have one.
+        if trusted == ClientIpHeader::CfConnectingIp {
+            let mut request = url.as_str().into_client_request().unwrap();
+            for value in ["4.4.4.4", "5.5.5.5"] {
+                request
+                    .headers_mut()
+                    .append("cf-connecting-ip", value.parse().unwrap());
+            }
+            let (_, refused) = create_on(connect_async(request).await.unwrap().0).await;
+            assert_eq!(refused["code"], "too-many-attempts");
+        }
+        // Verified visitors are untouched by any of that.
+        let (_socket, welcome) = create_as(&url, name, "1.1.1.1").await;
+        assert_eq!(welcome["type"], "welcome");
+    }
+}
+
+#[tokio::test]
+async fn unverifiable_visitors_share_one_visitors_sockets_and_rate() {
+    let url = start(Config {
+        max_connections_per_client: 2,
+        ..proxied(ClientIpHeader::CfConnectingIp)
+    })
+    .await;
+    let _one = open(&url).await;
+    let _two = open(&url).await;
+    let ip = "cf-connecting-ip";
+    assert_eq!(open_with(&url, ip, "nonsense").await.unwrap_err(), 429);
+    open_with(&url, ip, "1.1.1.1").await.unwrap();
+
+    let url = start(Config {
+        upgrades: Limit {
+            global: Rate {
+                burst: 100,
+                per_second: 0.0,
+            },
+            ..tiny()
+        },
+        ..proxied(ClientIpHeader::CfConnectingIp)
+    })
+    .await;
+    open(&url).await;
+    open(&url).await;
+    assert_eq!(open_with(&url, ip, "nonsense").await.unwrap_err(), 429);
+    open_with(&url, ip, "1.1.1.1").await.unwrap();
+}
+
+/// The shipped limits: M1 in docs/SECURITY.md.
+#[tokio::test]
+async fn a_visitor_with_twenty_sessions_leaves_the_others_theirs() {
+    let url = start(Config {
+        trust_proxy: true,
+        client_ip_header: ClientIpHeader::CfConnectingIp,
+        unjoined_grace: Duration::from_millis(200),
+        ..Config::default()
+    })
+    .await;
+    let ip = "cf-connecting-ip";
+    let mut held = vec![];
+    for visitor in ["1.1.1.1", "2.2.2.2", "2001:db8:0:1::1"] {
+        for _ in 0..20 {
+            let (socket, welcome) = create_as(&url, ip, visitor).await;
+            assert_eq!(welcome["type"], "welcome", "{visitor}");
             held.push(socket);
         }
+        let (_, refused) = create_as(&url, ip, visitor).await;
+        assert_eq!(refused["code"], "too-many-attempts", "{visitor}");
     }
+    // The same household, by another address of its IPv6 network.
+    let (_, refused) = create_as(&url, ip, "2001:db8:0:1::2").await;
+    assert_eq!(refused["code"], "too-many-attempts");
+
+    // The first visitor's sockets vanish without a word; after the grace period all is given back.
+    held.drain(..20);
+    sleep(Duration::from_millis(1500)).await;
+    let (_socket, welcome) = create_as(&url, ip, "1.1.1.1").await;
+    assert_eq!(welcome["type"], "welcome");
+    let (_, refused) = create_as(&url, ip, "2.2.2.2").await;
+    assert_eq!(refused["code"], "too-many-attempts");
+}
+
+#[tokio::test]
+async fn many_visitors_together_still_meet_the_servers_limits() {
+    let url = start(Config {
+        max_sessions: 10,
+        ..proxied(ClientIpHeader::CfConnectingIp)
+    })
+    .await;
+    let ip = "cf-connecting-ip";
+    let mut held = vec![];
+    for visitor in 0..10 {
+        let (socket, welcome) = create_as(&url, ip, &format!("1.1.1.{visitor}")).await;
+        assert_eq!(welcome["type"], "welcome");
+        held.push(socket);
+    }
+    let (_, refused) = create_as(&url, ip, "2.2.2.2").await;
+    assert_eq!(refused["code"], "too-many-attempts");
+
+    let url = start(Config {
+        max_connections: 2,
+        ..proxied(ClientIpHeader::CfConnectingIp)
+    })
+    .await;
+    let _one = open_with(&url, ip, "1.1.1.1").await.unwrap();
+    let _two = open_with(&url, ip, "2.2.2.2").await.unwrap();
+    assert_eq!(open_with(&url, ip, "3.3.3.3").await.unwrap_err(), 503);
+}
+
+#[tokio::test]
+async fn failed_and_abandoned_handshakes_hold_nothing() {
+    let url = start(Config {
+        max_connections: 2,
+        max_connections_per_client: 2,
+        ..proxied(ClientIpHeader::CfConnectingIp)
+    })
+    .await;
+    let address = url
+        .trim_start_matches("ws://")
+        .trim_end_matches("/ws")
+        .to_owned();
+    for turn in 0..20 {
+        // Gone right after asking, or never a valid handshake at all.
+        let version = if turn % 2 == 0 { 13 } else { 1 };
+        let mut stream = TcpStream::connect(&address).await.unwrap();
+        let request = format!(
+            "GET /ws HTTP/1.1\r\nHost: {address}\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n\
+             Sec-WebSocket-Version: {version}\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\
+             CF-Connecting-IP: 1.1.1.1\r\n\r\n"
+        );
+        stream.write_all(request.as_bytes()).await.unwrap();
+        drop(stream);
+    }
+    // Refused sockets give back what they took, too.
+    let ip = "cf-connecting-ip";
+    sleep(Duration::from_millis(300)).await;
+    let _one = open_with(&url, ip, "1.1.1.1").await.unwrap();
+    let two = open_with(&url, ip, "1.1.1.1").await.unwrap();
+    for _ in 0..5 {
+        assert_eq!(open_with(&url, ip, "1.1.1.1").await.unwrap_err(), 429);
+        assert_eq!(open_with(&url, ip, "2.2.2.2").await.unwrap_err(), 503);
+    }
+    drop(two);
+    sleep(Duration::from_millis(300)).await;
+    open_with(&url, ip, "2.2.2.2").await.unwrap();
 }

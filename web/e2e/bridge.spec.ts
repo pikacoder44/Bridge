@@ -403,8 +403,11 @@ async function startHeld(host: Page, guest: Page, path: string) {
   await host.evaluate((at) => (net.holdFrom = at), HELD);
   await host.getByLabel("Files to send").setInputFiles(path);
   await button(guest, "Accept big.bin").click();
-  // The receiver has stored everything that was let through.
-  await expect(row(guest, "big.bin")).toContainText("Receiving 13.2 MB of 33.6 MB");
+  // The receiver has stored everything that was let through. Between Chromium and Firefox a data
+  // channel now and then all but stops for about 4 s, without Bridge too (docs/TESTING.md).
+  await expect(row(guest, "big.bin")).toContainText("Receiving 13.2 MB of 33.6 MB", {
+    timeout: 20_000,
+  });
 }
 
 test("receiver reload mid-transfer resumes from the stored blocks", async ({

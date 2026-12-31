@@ -72,19 +72,55 @@ Keep `BRIDGE_DISCOVERY=off`, `BRIDGE_TRUST_PROXY=false`, and TURN unconfigured u
 ## Turning on per-visitor limits
 
 Until this is done, one visitor can stop everyone else from pairing
-([SECURITY.md](SECURITY.md#m1-pairing-denial-of-service-open-while-addresses-are-unverified)).
-Render's public web services sit behind Cloudflare, which writes the visitor's address to
-`CF-Connecting-IP`
-([Render](https://render.com/articles/host-pocketbase-on-render)). Do not use the default
-`X-Forwarded-For` there: its last entry is Render's own, so all visitors would count as one.
+([SECURITY.md](SECURITY.md#m1-pairing-denial-of-service-open-until-visitors-are-told-apart)).
+What Render is documented to do is there too. This measures whether it does, on a throwaway service, so
+that nothing public changes before the answer is known.
 
-1. On Render set `BRIDGE_CLIENT_IP_HEADER=cf-connecting-ip` and `BRIDGE_TRUST_PROXY=true`.
-2. From one computer run
-   `node scripts/probe-limits.mjs https://NAME.onrender.com https://YOUR-PROJECT.vercel.app`.
-   Expect `20 of 21 sessions created` and `Forged CF-Connecting-IP: refused`.
-3. While it holds them, run the same command with `--one` on a different network (a phone hotspot).
-   Expect `welcome`.
-4. If any answer differs, set `BRIDGE_TRUST_PROXY=false` again.
+You need two networks (home and a phone hotspot) and Node 22 or later on both.
+
+1. In Render create a second free web service from the same repository and the branch to be tested.
+   Do not use the Blueprint, which would manage the real service. Root directory `server`, build
+   command `cargo build --release --locked`, start command `./target/release/bridge-server`, health
+   check `/health`, and:
+
+   ```dotenv
+   BRIDGE_ALLOWED_ORIGINS=https://probe.invalid
+   BRIDGE_DISCOVERY=off
+   BRIDGE_TRUST_PROXY=true
+   BRIDGE_CLIENT_IP_HEADER=cf-connecting-ip
+   ```
+
+2. On the first network, look up its public address (any "what is my IP" page) and run
+   `node scripts/probe-limits.mjs https://TEST-NAME.onrender.com https://probe.invalid`.
+   Leave it running.
+3. On the second network, meanwhile, run
+   `node scripts/probe-limits.mjs https://TEST-NAME.onrender.com https://probe.invalid --other FIRST-ADDRESS`.
+4. Press Ctrl-C on the first, wait two minutes, and run step 2 again. It must pass again.
+5. The service's log must not contain "all such requests count as one visitor".
+6. Delete the test service.
+
+| Line | Shows |
+| --- | --- |
+| one visitor gets 20 sessions, whatever it claims | Repeated connections are one visitor; forged headers buy nothing |
+| a forged CF-Connecting-IP gets no more | The trusted header cannot be forged. Expect `refused` |
+| another visitor gets a session while the first has none left | Two visitors are told apart, and one cannot use up the other's |
+| ... cannot pass for the first visitor | Nobody can be impersonated, or locked out in someone's name |
+| Step 4 | Sessions are given back |
+
+Only if every line says PASS, set on the real service, both together:
+
+```dotenv
+BRIDGE_CLIENT_IP_HEADER=cf-connecting-ip
+BRIDGE_TRUST_PROXY=true
+```
+
+**Never set the second without the first.** The default header is `X-Forwarded-For`, which on Render
+would give all visitors together 20 sessions. Then repeat steps 2 and 3 there, with the real origin;
+if a line fails, set `BRIDGE_TRUST_PROXY=false` again.
+
+The probe opens about 25 sockets and does not try the limits of the whole server (5000 sessions,
+10,000 sockets). Those do not depend on Render and are covered by the server's tests. Whether a free
+instance has the memory for that many is not known.
 
 This is only for a public web service behind Cloudflare. A paid service that also takes
 private-network traffic receives that header from its callers unchecked.
@@ -97,7 +133,7 @@ Render free services sleep after 15 minutes without inbound traffic, can restart
 
 | Issue | State | Effect |
 | --- | --- | --- |
-| M1, session exhaustion | Open with this configuration; fixed in code for verified addresses | Addresses are unknown (`BRIDGE_TRUST_PROXY=false`), so limits are shared: one client used up the create limit (about 300) and the next visitor was refused. Held sessions can fill the table of 5000 |
+| M1, session exhaustion | **Blocks opening to the public.** Fixed in code, but only where visitors are told apart, which is off here | With `BRIDGE_TRUST_PROXY=false` limits are shared: one visitor got 306 sessions and the next was refused. Held sessions can fill the table of 5000 |
 | M2, shared rate limit | Open in this configuration | A flood locks everyone out while it lasts |
 | L6, relay abuse | Open; not exposed while TURN is unset | With TURN set, 40 of 40 new sessions received credentials |
 | Cold start | Handled, untested on Render | The page says it is still reaching the server and retries for 90 s |

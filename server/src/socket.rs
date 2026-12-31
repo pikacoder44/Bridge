@@ -1,7 +1,7 @@
 //! One task per socket: reads the browser's messages, applies them to the registry and writes
 //! whatever the registry queued for this member.
 
-use std::{net::IpAddr, ops::ControlFlow, time::Duration};
+use std::{ops::ControlFlow, sync::Once, time::Duration};
 
 use axum::{
     extract::{
@@ -19,7 +19,7 @@ use tokio::{
 use crate::{
     AppState, codes,
     errors::ErrorCode,
-    limits::{Bucket, client_address},
+    limits::{Bucket, Client, identify},
     presence::scope_of,
     protocol::{ClientMessage, DeviceKind, ServerMessage, clean_name},
     state::{Membership, QUEUE},
@@ -43,11 +43,21 @@ pub async fn upgrade(
             return StatusCode::FORBIDDEN.into_response();
         }
     }
-    let client = client_address(
+    let client = identify(
         &headers,
         state.config.trust_proxy,
         state.config.client_ip_header,
     );
+    if client == Client::Unverified {
+        // Once: whoever sends such requests must not be able to fill the log.
+        static UNVERIFIED: Once = Once::new();
+        UNVERIFIED.call_once(|| {
+            tracing::warn!(
+                "BRIDGE_TRUST_PROXY is on, but a request came without one valid address in the \
+                 BRIDGE_CLIENT_IP_HEADER header; all such requests count as one visitor"
+            );
+        });
+    }
     if !state.upgrades.allow(client) {
         return StatusCode::TOO_MANY_REQUESTS.into_response();
     }
@@ -66,35 +76,52 @@ pub async fn upgrade(
             let budget = Bucket::full(state.config.messages);
             let mut connection = Connection {
                 id,
+                place: Place {
+                    state: state.clone(),
+                    membership: None,
+                    present: None,
+                },
                 state,
                 socket,
                 client,
-                membership: None,
-                present: None,
                 queued: None,
                 failed_joins: 0,
                 budget,
             };
             connection.run().await;
-            if let Some(who) = &connection.membership {
-                connection.state.registry().disconnect(who);
-            }
-            if let Some(device) = &connection.present {
-                connection.state.presence().remove(device);
-            }
+            drop(connection);
             tracing::info!(id, "closed");
             drop((permit, held));
         })
+}
+
+/// What a socket takes part in. Given up when dropped, so that it is however the socket's task
+/// ends: a member left online with no socket would hold its session, and its creator's allowance,
+/// until the server restarts.
+struct Place {
+    state: AppState,
+    membership: Option<Membership>,
+    /// The socket's id on the radar. A socket is either that or a session member.
+    present: Option<String>,
+}
+
+impl Drop for Place {
+    fn drop(&mut self) {
+        if let Some(who) = &self.membership {
+            self.state.registry().disconnect(who);
+        }
+        if let Some(device) = &self.present {
+            self.state.presence().remove(device);
+        }
+    }
 }
 
 struct Connection {
     id: u64,
     state: AppState,
     socket: WebSocket,
-    client: Option<IpAddr>,
-    membership: Option<Membership>,
-    /// This socket's id on the radar. A socket is either that or a session member.
-    present: Option<String>,
+    client: Client,
+    place: Place,
     queued: Option<mpsc::Receiver<ServerMessage>>,
     failed_joins: u32,
     budget: Bucket,
@@ -125,7 +152,7 @@ impl Connection {
                     None => ControlFlow::Break(()),
                 },
                 // Sockets that never take part would otherwise hold connections for free.
-                () = sleep_until(enter_by), if self.membership.is_none() && self.present.is_none() => {
+                () = sleep_until(enter_by), if self.place.membership.is_none() && self.place.present.is_none() => {
                     ControlFlow::Break(())
                 }
                 _ = ping.tick() => {
@@ -149,10 +176,10 @@ impl Connection {
         let Ok(message) = serde_json::from_str::<ClientMessage>(text) else {
             return self.error(ErrorCode::BadMessage).await;
         };
-        if let Some(device) = self.present.clone() {
+        if let Some(device) = self.place.present.clone() {
             return self.on_radar(&device, message).await;
         }
-        let Some(who) = &self.membership else {
+        let Some(who) = &self.place.membership else {
             if let ClientMessage::Announce {
                 name,
                 kind,
@@ -177,7 +204,7 @@ impl Connection {
             }
             ClientMessage::Leave => {
                 self.state.registry().leave(who);
-                self.membership = None;
+                self.place.membership = None;
                 return ControlFlow::Break(());
             }
             ClientMessage::Create { .. }
@@ -195,17 +222,17 @@ impl Connection {
         let Some(name) = clean_name(&name) else {
             return self.error(ErrorCode::BadMessage).await;
         };
-        let Some(scope) = scope_of(self.state.config.discovery, self.client) else {
+        let Some(scope) = scope_of(self.state.config.discovery, self.client.address()) else {
             return self.error(ErrorCode::DiscoveryOff).await;
         };
         let (sender, queued) = mpsc::channel(QUEUE);
-        let entered = self
-            .state
-            .presence()
-            .enter(scope, name, kind, visible, sender, self.client);
+        let entered =
+            self.state
+                .presence()
+                .enter(scope, name, kind, visible, sender, self.client.address());
         match entered {
             Ok(device) => {
-                self.present = Some(device);
+                self.place.present = Some(device);
                 self.queued = Some(queued);
                 ControlFlow::Continue(())
             }
@@ -279,7 +306,7 @@ impl Connection {
         };
         match result {
             Ok(membership) => {
-                self.membership = Some(membership);
+                self.place.membership = Some(membership);
                 self.queued = Some(queued);
                 ControlFlow::Continue(())
             }
@@ -326,5 +353,45 @@ async fn next(queued: &mut Option<mpsc::Receiver<ServerMessage>>) -> Option<Serv
     match queued {
         Some(queued) => queued.recv().await,
         None => std::future::pending().await,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::Config;
+
+    /// A task that is aborted or panics never gets to say goodbye.
+    #[tokio::test]
+    async fn a_task_that_ends_abruptly_gives_its_session_back() {
+        let state = AppState::new(Config {
+            max_sessions_per_client: 1,
+            unjoined_grace: Duration::ZERO,
+            ..Config::default()
+        });
+        let create = |id| {
+            let (sender, _queued) = mpsc::channel(QUEUE);
+            state
+                .registry()
+                .create("Host".into(), Client::Unverified, id, sender)
+        };
+        for (id, panics) in [(1, true), (2, false)] {
+            let place = Place {
+                state: state.clone(),
+                membership: Some(create(id).expect("room")),
+                present: None,
+            };
+            assert!(create(9).is_err(), "the allowance is one");
+            let task = tokio::spawn(async move {
+                let _place = place;
+                assert!(!panics, "on purpose");
+                std::future::pending::<()>().await;
+            });
+            tokio::task::yield_now().await;
+            task.abort();
+            assert!(task.await.is_err());
+            state.registry().sweep();
+        }
+        assert!(create(3).is_ok());
     }
 }
