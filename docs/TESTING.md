@@ -67,6 +67,23 @@ cd web && pnpm start &
 BRIDGE_E2E_URL=http://localhost:3000 BRIDGE_E2E_RESTART=1 pnpm exec playwright test -g restarted
 ```
 
+## Continuous integration
+
+`.github/workflows/ci.yml` runs on GitHub's Ubuntu 24.04 machines for pull requests, `main` and
+`ci/**` branches. It deploys nothing and needs no secrets.
+
+| Job | Runs |
+| --- | --- |
+| Web checks | Format, lint, types, unit tests with coverage thresholds (`web/lib` only), build |
+| Rust checks | Format, Clippy, tests, with the lockfile enforced |
+| Chromium suite, Firefox suite | Every browser test, without and with `BRIDGE_E2E_PEER=firefox` |
+| WebKit tests | Every test with WebKit in it, on its own |
+| WebKit trust test, 20 times | "webkit trusts chromium: one way" |
+| Server restart test | See above |
+
+The relay tests are skipped: they need Coturn. A failed browser job keeps its Playwright report, with
+traces, for 7 days on the run's page.
+
 ## TURN relay
 
 Devices on one network do not need it. To run Coturn locally, set these in `.env`, with your LAN
@@ -96,9 +113,23 @@ and the rest to Next.js. Follow the checklist in [SECURITY.md](SECURITY.md).
 ## WebKit
 
 `e2e/compat.spec.ts` covers device emulation, missing-API fallbacks and WebKit pairs. WebKit and
-Firefox tests skip when those browsers are not installed. Where Playwright's WebKit cannot start
+Firefox tests skip when those browsers are not installed, except on CI, where they fail. Where Playwright's WebKit cannot start
 (this Arch-based machine lacks its Ubuntu libraries), point `BRIDGE_E2E_WEBKIT_EXEC` at a launcher
 that provides them and set `PLAYWRIGHT_SKIP_VALIDATE_HOST_REQUIREMENTS=1`.
+
+Playwright's WebKit for Windows has no `RTCPeerConnection`: there, every test that connects a WebKit
+device fails at pairing instead of skipping. Run those on Linux.
+
+`e2e/radar-trust.spec.ts` waits for Bridge to start after each launch and browser restart, and after
+the reloads in the "one way" tests. The sign is a filled "Device name": the server sends it empty and
+the app fills it in when it starts. That wait alone may take 20 s, because WebKit once needed 8 s on a
+busy disk. If Bridge never starts, the test fails with "Bridge has started"; every other wait keeps its
+own limit. With the start held back 8 s in WebKit, a 5 s wait failed and the 20 s one passed; with the
+start blocked, the 20 s one failed. This tolerates a slow start and does not explain it. Results are in
+[BROWSER_COMPATIBILITY.md](BROWSER_COMPATIBILITY.md).
+
+On Windows, keep Playwright's `--output` folder path short. The trust tests put browser profiles in it,
+and past 260 characters Chromium cannot open IndexedDB, which looks like lost trust.
 
 On a plain-HTTP LAN address the disk-streaming test is skipped: browsers withhold that API there.
 The safety code is still shown, with a warning. WebKit pairs cannot connect there without the relay

@@ -104,7 +104,9 @@ const test = base.extend<{ open: Open }>({
             ...options,
           })
           .catch((error) => {
-            test.skip(true, `${engine} cannot start here: ${error.message.slice(0, 300)}`);
+            // CI installs every browser, so one that does not start there is a failure.
+            if (!process.env.CI)
+              test.skip(true, `${engine} cannot start here: ${error.message.slice(0, 300)}`);
             throw error;
           });
         contexts.push(context);
@@ -125,6 +127,7 @@ const test = base.extend<{ open: Open }>({
         });
         device.page = page;
         await page.goto("/");
+        await ready(page);
       };
       device.restart = async () => {
         await context.close();
@@ -145,10 +148,19 @@ test.describe.configure({ mode: "default" });
 const button = (scope: Page | Locator, name: string | RegExp) =>
   scope.getByRole("button", { name, exact: typeof name === "string" });
 
+/**
+ * Waits for the app to start after a page load. The server sends "Device name" empty; the app fills
+ * it in when it starts, and anything typed or clicked before that is lost. On a busy disk WebKit has
+ * taken 8 s to get there, so this wait, and only this one, is longer than the default.
+ */
+async function ready(page: Page) {
+  await expect(page.getByLabel("Device name"), "Bridge has started").toHaveValue(/./, {
+    timeout: 20_000,
+  });
+}
+
 async function rename({ page }: Device, name: string) {
   const field = page.getByLabel("Device name");
-  // The default name shows once the app has started; typing before that is lost.
-  await expect(field).toHaveValue(/./);
   await field.fill(name);
   await field.press("Enter");
   await expect.poll(() => page.evaluate(() => localStorage.getItem("bridge.name"))).toBe(name);
@@ -388,6 +400,7 @@ for (const [a, b] of PAIRS)
     // A reload, on both sides in turn: the session resumes and the identity is the stored one.
     for (const d of [truster, trusted]) {
       await d.page.reload();
+      await ready(d.page);
       await connected(truster, trusted);
       await expect(trustSwitch(truster, trusted)).toBeChecked();
       await sendsUnasked(trusted, truster);
