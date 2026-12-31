@@ -1,8 +1,10 @@
 # Browser compatibility
 
-Last pass: 2026-12-29, one machine (Arch Linux, kernel 7.4), Playwright, against the production build.
-**Nothing has been tested on a physical phone, tablet, Mac or Windows PC.** Bridge is not shown to be
-compatible with any platform other than desktop Linux.
+Last full pass: 2026-12-29, one machine (Arch Linux, kernel 7.4), Playwright, against the production
+build. A partial pass followed on 2026-12-31 on one Windows 10 PC, see "Windows 10" below.
+**Nothing has been tested by hand, or on a physical phone, tablet or Mac.** Bridge is not shown to be
+compatible with any platform other than desktop Linux and, for Playwright's Chromium and Firefox,
+Windows 10.
 
 ## Classes
 
@@ -24,7 +26,7 @@ No cell is class 1.
 | Platform | Chrome | Edge | Firefox | Safari | Other |
 | --- | --- | --- | --- | --- | --- |
 | Linux | **2** Google Chrome 159 and Chromium, headless | 4 | **2** Playwright's build, not the distribution's | n/a (Playwright WebKit: 2) | |
-| Windows 10 | 4 | 4 | 4 | n/a | |
+| Windows 10 | **2** Playwright's headless Chromium, not Google Chrome | 4 | **2** Playwright's build | n/a (Playwright WebKit: 5, no WebRTC) | |
 | Windows 11 | 4 | 4 | 4 | n/a | |
 | macOS | 4 | 4 | 4 | 3 (Linux WebKit) | |
 | iOS | 4 (WebKit) | 4 (WebKit) | 4 (WebKit) | 3 (Linux WebKit, iPhone 15 and SE) | In-app browsers 4 |
@@ -42,8 +44,8 @@ Class 5, any platform:
 
 ## Test evidence
 
-All on the one Linux machine. "Full" is every browser test with Linux WebKit; the three skipped are
-the relay and restart tests, which have their own rows.
+All on the one Linux machine, except "Windows 10" below. "Full" is every browser test with Linux
+WebKit; the three skipped are the relay and restart tests, which have their own rows.
 
 | Run | Passed | Failed | Skipped |
 | --- | --- | --- | --- |
@@ -63,6 +65,31 @@ The non-loopback address was the Docker bridge of this machine, so no other devi
 in a test helper (Firefox throws on reading a closed connection's description). The others were
 waits of 5 to 30 s that a busy machine overran while the transfer was still progressing; two of
 those waits were lengthened, and all four then passed in repeats.
+
+**WebKit startup.** "webkit trusts chromium: one way" failed once in a full Firefox run on the Linux
+machine: WebKit loaded the scripts in about 0.1 s, but Bridge took about 8 s to start while the disk
+was busy, and the test allowed 5 s. Unchanged, it then passed 16 of 16 on its own. The trust tests now
+wait up to 20 s for Bridge to start ([TESTING.md](TESTING.md)). Why WebKit starts slowly on a busy disk
+is not established, and this has not been run on Linux since the change.
+
+### Windows 10, 2026-12-31
+
+Chromium 161, Firefox 162 and WebKit 27.2 as shipped by Playwright, on localhost, 4 workers.
+
+| Run | Passed | Failed | Skipped |
+| --- | --- | --- | --- |
+| Full, bundled Chromium | 61 | 21 | 3 |
+| Full, Firefox as the second device in `bridge.spec.ts` | 55 | 27 | 3 |
+| The failures without WebKit (2 and 8) afterwards, one at a time | 10 | 0 | 0 |
+| "webkit trusts chromium: one way", 20 repeats | 0 | 20 | 0 |
+
+- **19 failures in each full run, and all 20 repeats, are WebKit.** Playwright's WebKit for Windows has
+  no `RTCPeerConnection`, so it cannot connect to anything. This says nothing about Safari.
+- The other failures were time limits overrun while the machine was busy.
+- In all 20 repeats Bridge started in WebKit within the limit, and the test stopped at pairing. The
+  trust steps were therefore **not** tested with WebKit here.
+- Apart from the tests, WebKit opened, reloaded and restarted Bridge 20 times each. It was ready within
+  1.2 s every time, so the slow start did not occur on this machine.
 
 Transfer speed, 40 MB over plain HTTP, both browsers on this machine, two runs: Chromium to Chromium
 10 to 12 MB/s, Chromium to Firefox 5 to 7, Firefox to Chromium 17 to 18, Firefox to Firefox 15 to 16.

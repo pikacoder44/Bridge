@@ -100,6 +100,20 @@ Firefox tests skip when those browsers are not installed. Where Playwright's Web
 (this Arch-based machine lacks its Ubuntu libraries), point `BRIDGE_E2E_WEBKIT_EXEC` at a launcher
 that provides them and set `PLAYWRIGHT_SKIP_VALIDATE_HOST_REQUIREMENTS=1`.
 
+Playwright's WebKit for Windows has no `RTCPeerConnection`: there, every test that connects a WebKit
+device fails at pairing instead of skipping. Run those on Linux.
+
+`e2e/radar-trust.spec.ts` waits for Bridge to start after each launch and browser restart, and after
+the reloads in the "one way" tests. The sign is a filled "Device name": the server sends it empty and
+the app fills it in when it starts. That wait alone may take 20 s, because WebKit once needed 8 s on a
+busy disk. If Bridge never starts, the test fails with "Bridge has started"; every other wait keeps its
+own limit. With the start held back 8 s in WebKit, a 5 s wait failed and the 20 s one passed; with the
+start blocked, the 20 s one failed. This tolerates a slow start and does not explain it. Results are in
+[BROWSER_COMPATIBILITY.md](BROWSER_COMPATIBILITY.md).
+
+On Windows, keep Playwright's `--output` folder path short. The trust tests put browser profiles in it,
+and past 260 characters Chromium cannot open IndexedDB, which looks like lost trust.
+
 On a plain-HTTP LAN address the disk-streaming test is skipped: browsers withhold that API there.
 The safety code is still shown, with a warning. WebKit pairs cannot connect there without the relay
 or Avahi: the tests expose its address through the microphone permission, which needs HTTPS or
