@@ -11,8 +11,9 @@
     "start:https": "node scripts/run.mjs --https --start",
     "format": "pnpm --dir web format && cd server && cargo fmt",
     "check": "pnpm check:web && pnpm check:server",
-    "check:web": "pnpm --dir web format:check && pnpm --dir web lint && pnpm --dir web typecheck && pnpm --dir web test",
+    "check:web": "pnpm --dir web format:check && pnpm --dir web lint && pnpm --dir web typecheck && pnpm --dir web test && pnpm test:scripts",
     "check:server": "cd server && cargo fmt --check && cargo clippy --all-targets -- -D warnings && cargo test",
+    "test:scripts": "node --test scripts/probe-limits.test.mjs",
     "e2e": "pnpm --dir web e2e",
     "e2e:firefox": "BRIDGE_E2E_PEER=firefox pnpm --dir web e2e"
   },
