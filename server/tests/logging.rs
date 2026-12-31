@@ -39,7 +39,12 @@ async fn trace_logging_holds_no_names_codes_or_tokens() {
     let (mut socket, _) = connect_async(format!("ws://{address}/ws")).await.unwrap();
     let create = r#"{"type":"create","name":"SecretName"}"#;
     socket.send(Message::text(create)).await.unwrap();
-    let welcome = socket.next().await.unwrap().unwrap().into_text().unwrap();
+    // The server's first ping can come before its answer.
+    let welcome = loop {
+        if let Message::Text(text) = socket.next().await.unwrap().unwrap() {
+            break text;
+        }
+    };
     let welcome: serde_json::Value = serde_json::from_str(&welcome).unwrap();
     socket.close(None).await.unwrap();
 
