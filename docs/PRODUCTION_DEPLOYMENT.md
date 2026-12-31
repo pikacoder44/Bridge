@@ -76,7 +76,10 @@ Until this is done, one visitor can stop everyone else from pairing
 What Render is documented to do is there too. This measures whether it does, on a throwaway service, so
 that nothing public changes before the answer is known.
 
-You need two networks (home and a phone hotspot) and Node 22 or later on both.
+You need two computers on two networks (home and a phone hotspot; the phone's own Wi-Fi off, or it may
+share the home connection), each with Node 22.1 or later and this repository or a copy of
+`scripts/probe-limits.mjs`. Both at once: one computer that changes networks drops the sessions. The
+commands are the same in PowerShell and in a Linux or macOS shell.
 
 1. In Render create a second free web service from the same repository and the branch to be tested.
    Do not use the Blueprint, which would manage the real service. Root directory `server`, build
@@ -90,22 +93,49 @@ You need two networks (home and a phone hotspot) and Node 22 or later on both.
    BRIDGE_CLIENT_IP_HEADER=cf-connecting-ip
    ```
 
-2. On the first network, look up its public address (any "what is my IP" page) and run
-   `node scripts/probe-limits.mjs https://TEST-NAME.onrender.com https://probe.invalid`.
-   Leave it running.
-3. On the second network, meanwhile, run
-   `node scripts/probe-limits.mjs https://TEST-NAME.onrender.com https://probe.invalid --other FIRST-ADDRESS`.
-4. Press Ctrl-C on the first, wait two minutes, and run step 2 again. It must pass again.
+2. On the first network run
+
+   ```sh
+   node scripts/probe-limits.mjs https://TEST-NAME.onrender.com https://probe.invalid
+   ```
+
+   It waits up to 90 s for a sleeping service, then prints two lines with PASS and the command for the
+   second network, with a pairing code in it. Leave it running.
+3. Look up the first network's public IPv4 address (any "what is my IP" page there; not the one
+   `ipconfig` shows). Within ten minutes of step 2, on the second network, run the printed command with
+   that address in place of `FIRST-ADDRESS`:
+
+   ```sh
+   node scripts/probe-limits.mjs https://TEST-NAME.onrender.com https://probe.invalid --other CODE FIRST-ADDRESS
+   ```
+
+   It prints three lines with PASS and ends. The first then prints its third PASS and ends too.
+4. Wait three minutes, and run steps 2 and 3 again. Everything must pass again.
 5. The service's log must not contain "all such requests count as one visitor".
 6. Delete the test service.
 
 | Line | Shows |
 | --- | --- |
-| one visitor gets 20 sessions, whatever it claims | Repeated connections are one visitor; forged headers buy nothing |
-| a forged CF-Connecting-IP gets no more | The trusted header cannot be forged. Expect `refused` |
+| one visitor gets 20 sessions, whatever it claims | Repeated connections are one visitor; a forged `X-Forwarded-For` or `True-Client-IP` buys nothing |
+| a forged CF-Connecting-IP gets no more | The trusted header cannot be forged. `refused with 403` is what Render documents; `ignored` means it was replaced |
+| the second network finished | Every check there passed while the first held its sessions |
 | another visitor gets a session while the first has none left | Two visitors are told apart, and one cannot use up the other's |
 | ... cannot pass for the first visitor | Nobody can be impersonated, or locked out in someone's name |
 | Step 4 | Sessions are given back |
+
+Both commands exit with 0 only if everything passed, 130 after Ctrl-C and 1 otherwise. Any FAIL means
+that it is not shown, whatever the other lines say. "Cannot tell" means that an answer was no evidence
+either way: an HTTP error, a timeout (15 s), a dropped connection. Find out why, wait three minutes
+(seven if a computer lost its network during step 3) and start again at step 2.
+
+A code expires after ten minutes, and the sessions with it. So the second network joins one of the
+first's sessions and asks through it, before and after its own checks, whether the server still counts
+all 20. The first looks at its connections and asks the server for one more, which must be refused.
+
+What it cannot see: whether FIRST-ADDRESS is right (a wrong one makes the two "cannot pass" lines
+easier to pass; step 2 tries forged headers without it), what the service's variables are, and how
+visitors on IPv6 are told apart, since it uses IPv4 whenever the server has it. Two networks are also
+only two: check in step 1 that the header is `cf-connecting-ip`.
 
 Only if every line says PASS, set on the real service, both together:
 
@@ -116,9 +146,10 @@ BRIDGE_TRUST_PROXY=true
 
 **Never set the second without the first.** The default header is `X-Forwarded-For`, which on Render
 would give all visitors together 20 sessions. Then repeat steps 2 and 3 there, with the real origin;
-if a line fails, set `BRIDGE_TRUST_PROXY=false` again.
+if a line fails, set `BRIDGE_TRUST_PROXY=false` again. Meanwhile, and for a few minutes after,
+nobody else on the first network can start a session there.
 
-The probe opens about 25 sockets and does not try the limits of the whole server (5000 sessions,
+The probe opens about 30 sockets and does not try the limits of the whole server (5000 sessions,
 10,000 sockets). Those do not depend on Render and are covered by the server's tests. Whether a free
 instance has the memory for that many is not known.
 

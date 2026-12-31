@@ -8,6 +8,7 @@
 | `pnpm dev:lan` | The same, reachable from your network. Prints the addresses |
 | `pnpm check` | Format, lint, types and unit tests for both halves |
 | `pnpm check:web`, `pnpm check:server` | One half; safe to run at the same time |
+| `pnpm test:scripts` | Tests of `scripts/probe-limits.mjs` against a stand-in server that misbehaves. Part of `check:web` |
 | `pnpm build`, then `pnpm start` | Production build |
 | `pnpm e2e` | Browser tests against the production build. Run `pnpm build` first |
 | `pnpm e2e:firefox` | The same with Firefox as the second device. First: `pnpm --dir web exec playwright install firefox` |
