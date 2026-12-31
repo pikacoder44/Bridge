@@ -1,0 +1,137 @@
+name: CI
+
+on:
+  push:
+    branches: [main, "ci/**"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  NEXT_TELEMETRY_DISABLED: 1
+
+jobs:
+  web:
+    name: Web checks
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: web
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        with:
+          package_json_file: web/package.json
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          cache: pnpm
+          cache-dependency-path: web/pnpm-lock.yaml
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm format:check
+      - run: pnpm lint
+      - run: pnpm typecheck
+      - name: Unit tests with coverage thresholds
+        run: pnpm test:coverage
+      - run: pnpm build
+
+  rust:
+    name: Rust checks
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: server
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install Rust
+        run: |
+          rustup toolchain install stable --profile minimal --component rustfmt,clippy
+          rustup default stable
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry
+            server/target
+          key: cargo-check-${{ runner.os }}-${{ hashFiles('server/Cargo.lock') }}
+      - run: cargo fmt --check
+      - run: cargo clippy --locked --all-targets --all-features -- -D warnings
+      - run: cargo test --locked --all-features
+
+  browsers:
+    name: ${{ matrix.name }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    strategy:
+      # One browser failing says nothing about the others.
+      fail-fast: false
+      matrix:
+        include:
+          # Every browser test, Linux WebKit pairs included.
+          - name: Chromium suite
+            peer: chromium
+            args: --workers=2
+          # The same, with Firefox as the second device in bridge.spec.ts.
+          - name: Firefox suite
+            peer: firefox
+            args: --workers=2
+          - name: WebKit tests
+            peer: chromium
+            args: --workers=2 -g webkit
+          - name: WebKit trust test, 20 times
+            peer: chromium
+            args: '--workers=1 --repeat-each=20 radar-trust -g "webkit trusts chromium: one way"'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/browser-setup
+      - name: Run the tests
+        working-directory: web
+        env:
+          BRIDGE_E2E_PEER: ${{ matrix.peer }}
+        run: pnpm exec playwright test --reporter=list,github,html ${{ matrix.args }}
+      # The report holds the trace of every failed test.
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: failure()
+        with:
+          name: playwright-report-${{ strategy.job-index }}
+          path: web/playwright-report
+          retention-days: 7
+
+  restart:
+    name: Server restart test
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/browser-setup
+      # The test starts and kills the Rust server itself, so only the web app runs here.
+      - name: Run the test
+        working-directory: web
+        env:
+          BRIDGE_E2E_URL: http://localhost:3000
+          BRIDGE_E2E_RESTART: 1
+        run: |
+          pnpm start &
+          curl --silent --fail --output /dev/null --retry 30 --retry-delay 1 --retry-all-errors "$BRIDGE_E2E_URL"
+          pnpm exec playwright test --reporter=list,github,html --workers=1 -g "killed and restarted"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: failure()
+        with:
+          name: playwright-report-restart
+          path: web/playwright-report
+          retention-days: 7

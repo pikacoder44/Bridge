@@ -1,0 +1,39 @@
+name: Browser test setup
+description: Builds Bridge for production and installs the browsers of the project's Playwright version
+
+runs:
+  using: composite
+  steps:
+    - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      with:
+        package_json_file: web/package.json
+    - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+      with:
+        node-version: 24
+        cache: pnpm
+        cache-dependency-path: web/pnpm-lock.yaml
+    - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: |
+          ~/.cargo/registry
+          server/target
+        key: cargo-release-${{ runner.os }}-${{ hashFiles('server/Cargo.lock') }}
+    - name: Install packages
+      shell: bash
+      working-directory: web
+      run: pnpm install --frozen-lockfile
+    - name: Build the web app
+      shell: bash
+      working-directory: web
+      run: pnpm build
+    - name: Build the server
+      shell: bash
+      working-directory: server
+      run: |
+        rustup toolchain install stable --profile minimal
+        rustup default stable
+        cargo build --release --locked
+    - name: Install browsers and their system libraries
+      shell: bash
+      working-directory: web
+      run: pnpm exec playwright install --with-deps chromium firefox webkit

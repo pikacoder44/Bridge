@@ -104,7 +104,9 @@ const test = base.extend<{ open: Open }>({
             ...options,
           })
           .catch((error) => {
-            test.skip(true, `${engine} cannot start here: ${error.message.slice(0, 300)}`);
+            // CI installs every browser, so one that does not start there is a failure.
+            if (!process.env.CI)
+              test.skip(true, `${engine} cannot start here: ${error.message.slice(0, 300)}`);
             throw error;
           });
         contexts.push(context);
