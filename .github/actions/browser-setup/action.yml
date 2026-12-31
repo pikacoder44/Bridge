@@ -37,3 +37,12 @@ runs:
       shell: bash
       working-directory: web
       run: pnpm exec playwright install --with-deps chromium firefox webkit
+    # The machines have no sound card, and Firefox does not start audio without an output device.
+    - name: Start a silent audio output
+      shell: bash
+      run: |
+        sudo apt-get install --yes --no-install-recommends pulseaudio pulseaudio-utils
+        pulseaudio --start --exit-idle-time=-1
+        pactl load-module module-null-sink sink_name=silent
+        pactl set-default-sink silent
+        pactl info | grep "Default Sink: silent"
