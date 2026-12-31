@@ -42,6 +42,12 @@ the tests).
 - Interrupted transfers are not timed. A script in the page holds file frames back from a chosen
   offset, so the transfer stops at an exact byte. It then reloads a page or closes the peer
   connection, and counts the offset and bytes sent after the resume.
+- From Chromium to Firefox a transfer sometimes almost stops after the first 1 to 3 MB, for up to
+  about 4 s, then runs at full speed again. Measured on Windows 10, 2026-12-31: in 2 of 26 transfers
+  with Bridge, and in at least 4 of 94 over a bare data channel with the same 8 MiB in flight and no
+  Bridge code. With 1 MiB in flight none of 94 did, too few to be sure that it helps. The tests that
+  interrupt a transfer therefore wait up to 20 s for its first part. Why the browsers do it is not
+  known.
 - The network drop is emulated: the browser goes offline and the test closes that page's socket and
   peer connection. No real network interface changes.
 - Two large-file tests send 270 MiB. One receives into IndexedDB and downloads, on any page. The
