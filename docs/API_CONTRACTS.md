@@ -7,7 +7,7 @@ Change a message here, in `server/src/protocol.rs` and in `web/lib/protocol.ts` 
 | Route | Response |
 | --- | --- |
 | `GET /health` | `200 {"status":"ok"}` |
-| `GET /ws` | WebSocket upgrade. `403` unlisted `Origin`, `503` at the connection limit, `429` if rate limited or one address has too many sockets (100) |
+| `GET /ws` | WebSocket upgrade. `403` unlisted `Origin`, `503` at the connection limit, `429` if rate limited or one visitor has too many sockets (100) |
 
 ## Model
 
@@ -61,7 +61,7 @@ bidi characters; the server rejects others with `bad-message`.
 | `resume-failed` | open | Unknown or expired token |
 | `peer-unavailable` | open | `signal` to a member who is offline or unknown |
 | `expired` | closes | Nobody joined before the code expired |
-| `too-many-attempts` | closes | 5 failed joins/resumes, message budget spent, a rate limit, or no room for another session (in all, or for this address) |
+| `too-many-attempts` | closes | 5 failed joins/resumes, message budget spent, a rate limit, or no room for another session (5000 in all, or 20 for this visitor) |
 | `bad-message` | closes | Malformed, or not valid in this state |
 
 `data` (validated by the receiving browser):

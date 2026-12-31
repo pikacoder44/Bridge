@@ -2,7 +2,7 @@
 //! never held across an await. Messages are queued here, under the lock, which keeps them in the
 //! order the changes happened.
 
-use std::{collections::HashMap, net::IpAddr, sync::Arc, time::Duration};
+use std::{collections::HashMap, sync::Arc, time::Duration};
 
 use serde_json::Value;
 use tokio::{sync::mpsc, time::Instant};
@@ -10,7 +10,7 @@ use tokio::{sync::mpsc, time::Instant};
 use crate::{
     Config, codes,
     errors::ErrorCode,
-    limits::Bucket,
+    limits::{Bucket, Client},
     protocol::{Invite, PeerInfo, ServerMessage},
 };
 
@@ -64,8 +64,8 @@ struct Session {
     code: Option<(String, Instant)>,
     /// Whether anyone ever joined. If not, the session dies with its code.
     joined: bool,
-    /// The creator's address, if verified, for their allowance. Never logged.
-    owner: Option<IpAddr>,
+    /// Who created it, for their allowance. Never logged.
+    owner: Client,
     created: Instant,
     invites: Bucket,
 }
@@ -113,16 +113,15 @@ impl Registry {
     pub fn create(
         &mut self,
         name: String,
-        owner: Option<IpAddr>,
+        owner: Client,
         conn: u64,
         sender: Sender,
     ) -> Result<Membership, ErrorCode> {
         if self.sessions.len() >= self.config.max_sessions {
             return Err(ErrorCode::TooManyAttempts);
         }
-        // Unknown addresses have no allowance: they would all share one.
         // Counted on demand, so that nothing can fall out of step. At most `max_sessions` long.
-        if owner.is_some()
+        if owner.is_counted()
             && self.sessions.values().filter(|s| s.owner == owner).count()
                 >= self.config.max_sessions_per_client
         {

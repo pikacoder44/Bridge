@@ -1,10 +1,17 @@
-// Checks a deployed signalling server's per-visitor session allowance (docs/PRODUCTION_DEPLOYMENT.md).
-//   node scripts/probe-limits.mjs https://name.onrender.com https://app.example [--one]
-// Without --one: asks for 21 sessions, claiming a new address each time, and holds them until Ctrl-C.
-// With --one: asks for a single session and exits. Run that from a second network meanwhile.
-const [server, origin, mode] = process.argv.slice(2);
-if (!server || !origin) {
-  console.error("usage: node scripts/probe-limits.mjs <server URL> <allowed origin> [--one]");
+// Checks that a deployed signalling server tells visitors apart and cannot be lied to about it.
+// What to run where: docs/PRODUCTION_DEPLOYMENT.md, "Turning on per-visitor limits".
+//   node scripts/probe-limits.mjs <server URL> <allowed origin>
+//     First network. Uses up this visitor's sessions, tries to get more with forged headers, and
+//     holds them until Ctrl-C.
+//   node scripts/probe-limits.mjs <server URL> <allowed origin> --other <first network's address>
+//     Second network, meanwhile. Asks for a session, then again while claiming to be the first.
+// Exits with 1 if a check fails. It opens about 25 sockets, far from any limit all visitors share.
+const ALLOWANCE = 20;
+const [server, origin, mode, first] = process.argv.slice(2);
+if (!server || !origin || (mode && !(mode === "--other" && first))) {
+  console.error(
+    "usage: node scripts/probe-limits.mjs <server URL> <allowed origin> [--other <address>]",
+  );
   process.exit(1);
 }
 const url = new URL("/ws", server.replace(/^http/, "ws"));
@@ -22,19 +29,56 @@ function create(headers = {}) {
   });
 }
 
-if (mode === "--one") {
-  console.log(await create());
+function check(passed, what, otherwise) {
+  console.log(passed ? `PASS  ${what}` : `FAIL  ${what}\n      ${otherwise}`);
+  if (!passed) process.exitCode = 1;
+}
+
+/** Headers a client can send that something on the way might believe. */
+const claim = (address) => ({ "x-forwarded-for": address, "true-client-ip": address });
+
+if (mode === "--other") {
+  const plain = await create();
+  check(
+    plain === "welcome",
+    "another visitor gets a session while the first has none left",
+    `Got "${plain}". Both count as one visitor, or the first is not holding its sessions.`,
+  );
+  if (plain === "welcome") {
+    const forwarded = await create(claim(first));
+    check(
+      forwarded === "welcome",
+      "X-Forwarded-For and True-Client-IP cannot pass for the first visitor",
+      `Got "${forwarded}": the claim was believed.`,
+    );
+    const cloudflare = await create({ "cf-connecting-ip": first });
+    check(
+      cloudflare !== "too-many-attempts",
+      `CF-Connecting-IP cannot pass for the first visitor (${cloudflare})`,
+      "The claim was believed.",
+    );
+  }
+  // Lets the sockets settle: Node on Windows can crash when it exits while one is closing.
+  await new Promise((resolve) => setTimeout(resolve, 300));
   process.exit();
 }
+
 const answers = [];
-for (let i = 1; i <= 21; i++)
-  answers.push(await create({ "x-forwarded-for": `198.51.100.${i}` }));
+// One more than allowed, claiming to be somebody new each time.
+for (let i = 1; i <= ALLOWANCE + 1; i++) answers.push(await create(claim(`198.51.100.${i}`)));
 const welcomed = answers.filter((answer) => answer === "welcome").length;
-console.log(`${welcomed} of 21 sessions created; the last answer was "${answers.at(-1)}".`);
-console.log(
-  welcomed === 20
-    ? "An allowance applies and a forged X-Forwarded-For does not get round it."
-    : "No allowance of 20: the address is unverified, forgeable, or an earlier run still counts.",
+check(
+  welcomed === ALLOWANCE && answers.at(-1) === "too-many-attempts",
+  `one visitor gets ${ALLOWANCE} sessions, whatever it claims`,
+  `Got ${welcomed}, and "${answers.at(-1)}" at the end. More: visitors are not told apart, or the ` +
+    "claims were believed. Fewer: an earlier run still counts (wait two minutes), or other " +
+    "visitors share this allowance.",
 );
-console.log(`Forged CF-Connecting-IP: ${await create({ "cf-connecting-ip": "198.51.100.99" })}`);
-console.log("Holding the sessions. Run with --one from another network, then press Ctrl-C.");
+const forged = await create({ "cf-connecting-ip": "198.51.100.99" });
+check(
+  forged !== "welcome",
+  `a forged CF-Connecting-IP gets no more (${forged})`,
+  "Got a session: the header can be forged, so it must not be trusted.",
+);
+if (process.exitCode) process.exit();
+console.log("Holding the sessions. Run with --other from another network, then press Ctrl-C.");

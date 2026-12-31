@@ -22,6 +22,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .init();
 
     let config = Config::from_env()?;
+    if !config.trust_proxy && !config.bind.ip().is_loopback() {
+        tracing::warn!(
+            "BRIDGE_TRUST_PROXY is off: visitors cannot be told apart, so one of them can use up \
+             the limits all of them share (docs/SECURITY.md, M1)"
+        );
+    }
     let listener = tokio::net::TcpListener::bind(config.bind).await?;
     tracing::info!(address = %listener.local_addr()?, "listening");
     axum::serve(listener, app(config))

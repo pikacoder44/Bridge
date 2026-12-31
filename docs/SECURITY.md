@@ -110,7 +110,7 @@ What remains:
 | --- | --- | --- | --- |
 | H1 | High | Safety codes could be made to match | Fixed |
 | H2 | High | TURN relay reached private addresses | Fixed for the ranges probed |
-| M1 | Medium | One client can stop everyone pairing | Fixed where addresses are verified; **open on Render as configured** |
+| M1 | Medium | One client can stop everyone pairing | Fixed in code where a proxy names visitors; **open on Render until that is verified and turned on** |
 | M2 | Medium | The default rate limit is shared | Fixed behind the HTTPS front; accepted otherwise |
 | M3 | Medium | A trusted `X-Forwarded-For` could be forged | Fixed behind the HTTPS front; documented otherwise |
 | L1 | Low | Codes and tokens in trace logs | Fixed |
@@ -162,32 +162,45 @@ Still allowed, so check before exposing a relay:
   `--denied-peer-ip` for your IPv6 prefix and public IPv4 address.
 - Everything on the address in `BRIDGE_TURN_ALLOW_IP`. Leave it unset on a public relay.
 
-### M1. Pairing denial of service: open while addresses are unverified
+### M1. Pairing denial of service: open until visitors are told apart
 
-Sockets that never enter are closed after 10 s; a dropped session nobody joined ends after 60 s;
-such a session ends 30 minutes after `create` however often its code is renewed; `invite` is rate
-limited; with trusted addresses one address holds at most 100 sockets. Socket tests pass.
+**Cause.** The server never sees visitors, only the proxy in front of it. With
+`BRIDGE_TRUST_PROXY=false` they are one crowd with shared limits, so whoever takes most leaves nothing
+for the rest. Reproduced 2026-12-31 with those settings: one visitor got 306 sessions, and the next
+visitor was refused. No limit on sessions can fix that, since it would apply to everybody together.
 
-With a verified address (`BRIDGE_TRUST_PROXY=true`), one address may also have 20 sessions open,
-counting those nobody is connected to during their grace period. Signalling tests show a visitor at
-that limit leaving room for another, and forged `X-Forwarded-For` entries buying nothing. Verified
-means a proxy sets the header named by `BRIDGE_CLIENT_IP_HEADER`: the last `X-Forwarded-For` entry,
-or `CF-Connecting-IP`. A missing or malformed value leaves the address unknown.
+**Fix.** Every request counts as one of three (`limits.rs`, `Client`):
+
+| Request | Counts as |
+| --- | --- |
+| No proxy is trusted | Anyone: shared limits only, whatever headers it carries |
+| A proxy is trusted, and its header has one valid address | A visitor of its own: 20 sessions, 100 sockets, its own rates. IPv6 by /64 |
+| A proxy is trusted, but its header is missing or malformed | One visitor, together with all other such requests |
+
+The last row was a gap until 2026-12-31: those requests had no allowance and could still take every
+session. The same attack against the second row gets 20 sessions, and the next visitor is welcome.
+
+The header is the one named by `BRIDGE_CLIENT_IP_HEADER`: the last `X-Forwarded-For` entry, or
+`CF-Connecting-IP`. Sessions count while they exist, including the grace period after a socket drops.
+Sockets that never enter are closed after 10 s; a dropped session nobody joined ends after 60 s; such
+a session ends 30 minutes after `create` however often its code is renewed. A socket's place is given
+up however its task ends, a crash included. The server warns at start if it listens beyond this
+machine without a trusted proxy.
 
 Not covered:
 
-- **Unknown addresses (the default, and `render.yaml` today).** There is no allowance, because all
-  visitors would share it. One client can hold up to 5000 sessions and use up the shared create
-  limit. Reproduced 2026-12-29 with the Render settings: one client held about 300 sessions before
-  the shared limit refused it, and a second client was then refused too.
-- **Many addresses.** About 250 can fill the table. An IPv6 /48 holds 65,536 of the /64s counted.
+- **No trusted proxy (the default, and `render.yaml` today).** Open, as described above.
+- **Many addresses.** The server holds 5000 sessions and 10,000 sockets in all, which bounds memory,
+  not fairness: 250 addresses can fill it. An IPv6 /48 holds 65,536 of the /64s counted.
 - **Shared addresses.** Everyone behind one public address shares the 20.
 
-**Render.** Public web services sit behind Cloudflare, which writes `CF-Connecting-IP` and answers
-403 to a request that brings its own; free services receive no private-network traffic. The last
-`X-Forwarded-For` entry there is reported to be an internal balancer, so the default header would
-put every visitor in one allowance. These are Render's and third parties' statements, not measured
-here. The check is in [PRODUCTION_DEPLOYMENT.md](PRODUCTION_DEPLOYMENT.md#turning-on-per-visitor-limits).
+**Render.** Its public web services sit behind Cloudflare, which
+[writes `CF-Connecting-IP` and answers 403 to a request that brings its own](https://render.com/articles/host-pocketbase-on-render).
+Cloudflare only
+[appends to `X-Forwarded-For`](https://developers.cloudflare.com/fundamentals/reference/http-headers/),
+and others report Render's own balancer as its last entry, so the default header would put every
+visitor in one allowance of 20: worse than now. None of this has been measured on our service. The
+check is in [PRODUCTION_DEPLOYMENT.md](PRODUCTION_DEPLOYMENT.md#turning-on-per-visitor-limits).
 
 ### M2 and M3. Rate limits and `X-Forwarded-For`
 

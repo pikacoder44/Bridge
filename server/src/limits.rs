@@ -1,4 +1,4 @@
-//! Token buckets. One per client address when a trusted proxy names it, otherwise one shared.
+//! What one visitor may use, and who counts as one visitor.
 
 use std::{
     collections::HashMap,
@@ -12,6 +12,35 @@ use axum::http::HeaderMap;
 /// Bounds the memory an attacker with many addresses can use.
 const MAX_CLIENTS: usize = 10_000;
 
+/// Who a request counts as, for every limit.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Client {
+    /// No proxy is trusted to name visitors, so nobody can be told apart: only shared limits
+    /// apply. An allowance here would be one for all visitors together.
+    Anyone,
+    /// A trusted proxy names visitors, but not this one: its header is missing or malformed. All
+    /// of these count as one visitor. Exempting them would let anyone who can get such a request
+    /// through take what the verified visitors need.
+    Unverified,
+    /// The address the trusted proxy saw.
+    At(IpAddr),
+}
+
+impl Client {
+    /// The verified address, if there is one.
+    pub fn address(self) -> Option<IpAddr> {
+        match self {
+            Self::At(address) => Some(address),
+            Self::Anyone | Self::Unverified => None,
+        }
+    }
+
+    /// Whether this is a visitor of its own, with an allowance.
+    pub fn is_counted(self) -> bool {
+        self != Self::Anyone
+    }
+}
+
 /// `burst` actions at once, then `per_second` more.
 #[derive(Debug, Clone, Copy)]
 pub struct Rate {
@@ -21,10 +50,10 @@ pub struct Rate {
 
 #[derive(Debug, Clone, Copy)]
 pub struct Limit {
-    /// Applies to each client address.
+    /// Applies to each visitor.
     pub client: Rate,
-    /// Applies to everyone together when addresses are unknown. Generous and quick to refill, so
-    /// that one noisy client cannot lock the others out for long.
+    /// Applies to everyone together when visitors cannot be told apart. Generous and quick to
+    /// refill, so that one noisy client cannot lock the others out for long.
     pub global: Rate,
 }
 
@@ -61,7 +90,7 @@ impl Bucket {
 
 pub struct Limiter {
     limit: Limit,
-    buckets: Mutex<(Bucket, HashMap<IpAddr, Bucket>)>,
+    buckets: Mutex<(Bucket, HashMap<Client, Bucket>)>,
 }
 
 impl Limiter {
@@ -72,17 +101,17 @@ impl Limiter {
         }
     }
 
-    pub fn allow(&self, client: Option<IpAddr>) -> bool {
+    pub fn allow(&self, client: Client) -> bool {
         let mut buckets = self.buckets.lock().unwrap_or_else(PoisonError::into_inner);
         let (global, clients) = &mut *buckets;
         let rate = self.limit.client;
-        if let Some(address) = client {
-            if clients.len() >= MAX_CLIENTS && !clients.contains_key(&address) {
+        if client.is_counted() {
+            if clients.len() >= MAX_CLIENTS && !clients.contains_key(&client) {
                 expire(clients, rate);
             }
-            if clients.len() < MAX_CLIENTS || clients.contains_key(&address) {
+            if clients.len() < MAX_CLIENTS || clients.contains_key(&client) {
                 return clients
-                    .entry(address)
+                    .entry(client)
                     .or_insert_with(|| Bucket::full(rate))
                     .take(rate);
             }
@@ -90,29 +119,29 @@ impl Limiter {
         global.take(self.limit.global)
     }
 
-    /// Forgets addresses whose bucket has filled up again: they are no different from new ones.
+    /// Forgets visitors whose bucket has filled up again: they are no different from new ones.
     pub fn sweep(&self) {
         let mut buckets = self.buckets.lock().unwrap_or_else(PoisonError::into_inner);
         expire(&mut buckets.1, self.limit.client);
     }
 }
 
-/// How many sockets each known address has open.
+/// How many sockets each visitor has open.
 #[derive(Clone, Default)]
-pub struct Open(Arc<Mutex<HashMap<IpAddr, usize>>>);
+pub struct Open(Arc<Mutex<HashMap<Client, usize>>>);
 
 /// Counts one socket until dropped.
 pub struct Held {
     open: Open,
-    client: Option<IpAddr>,
+    client: Client,
 }
 
 impl Open {
-    /// None if this address already has `max` sockets. Unknown addresses are not counted.
-    pub fn hold(&self, client: Option<IpAddr>, max: usize) -> Option<Held> {
-        if let Some(address) = client {
+    /// None if this visitor already has `max` sockets.
+    pub fn hold(&self, client: Client, max: usize) -> Option<Held> {
+        if client.is_counted() {
             let mut open = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-            let count = open.entry(address).or_default();
+            let count = open.entry(client).or_default();
             if *count >= max {
                 return None;
             }
@@ -127,20 +156,17 @@ impl Open {
 
 impl Drop for Held {
     fn drop(&mut self) {
-        let Some(address) = self.client else {
-            return;
-        };
         let mut open = self.open.0.lock().unwrap_or_else(PoisonError::into_inner);
-        if let Some(count) = open.get_mut(&address) {
+        if let Some(count) = open.get_mut(&self.client) {
             *count -= 1;
             if *count == 0 {
-                open.remove(&address);
+                open.remove(&self.client);
             }
         }
     }
 }
 
-fn expire(clients: &mut HashMap<IpAddr, Bucket>, rate: Rate) {
+fn expire(clients: &mut HashMap<Client, Bucket>, rate: Rate) {
     clients.retain(|_, bucket| {
         bucket.refill(rate);
         bucket.tokens < f64::from(rate.burst)
@@ -157,16 +183,17 @@ pub enum ClientIpHeader {
     CfConnectingIp,
 }
 
+/// Who is asking. Headers count for nothing unless a proxy is trusted to set them.
+pub fn identify(headers: &HeaderMap, trust_proxy: bool, header: ClientIpHeader) -> Client {
+    if !trust_proxy {
+        return Client::Anyone;
+    }
+    client_address(headers, header).map_or(Client::Unverified, Client::At)
+}
+
 /// The address the trusted proxy saw, or None if it cannot be verified. IPv6 is grouped by /64,
 /// which one household usually owns entirely.
-pub fn client_address(
-    headers: &HeaderMap,
-    trust_proxy: bool,
-    header: ClientIpHeader,
-) -> Option<IpAddr> {
-    if !trust_proxy {
-        return None;
-    }
+fn client_address(headers: &HeaderMap, header: ClientIpHeader) -> Option<IpAddr> {
     let value = match header {
         ClientIpHeader::XForwardedFor => headers
             .get_all("x-forwarded-for")
@@ -198,6 +225,10 @@ pub fn client_address(
 mod tests {
     use super::*;
 
+    fn at(address: &str) -> Client {
+        Client::At(address.parse().expect("address"))
+    }
+
     #[test]
     fn idle_addresses_are_forgotten() {
         let rate = Rate {
@@ -208,7 +239,7 @@ mod tests {
             client: rate,
             global: rate,
         });
-        limiter.allow("1.1.1.1".parse().ok());
+        limiter.allow(at("1.1.1.1"));
         std::thread::sleep(std::time::Duration::from_millis(10));
         limiter.sweep();
         assert!(limiter.buckets.lock().expect("lock").1.is_empty());
@@ -222,13 +253,14 @@ mod tests {
             "x-forwarded-for",
             "2.2.2.2, 2001:db8::1:2:3".parse().expect("header"),
         );
-        let read = |headers: &HeaderMap, trust| {
-            client_address(headers, trust, ClientIpHeader::XForwardedFor)
-        };
-        assert_eq!(read(&headers, false), None);
-        assert_eq!(read(&headers, true), "2001:db8::".parse().ok());
+        let read =
+            |headers: &HeaderMap, trust| identify(headers, trust, ClientIpHeader::XForwardedFor);
+        assert_eq!(read(&headers, false), Client::Anyone);
+        assert_eq!(read(&headers, true), at("2001:db8::"));
         headers.append("x-forwarded-for", "::ffff:3.3.3.3".parse().expect("header"));
-        assert_eq!(read(&headers, true), "3.3.3.3".parse().ok());
+        assert_eq!(read(&headers, true), at("3.3.3.3"));
+        headers.append("x-forwarded-for", "4.4.4.4, ".parse().expect("header"));
+        assert_eq!(read(&headers, true), Client::Unverified);
     }
 
     #[test]
@@ -239,14 +271,14 @@ mod tests {
             for value in values {
                 headers.append("cf-connecting-ip", value.parse().expect("header"));
             }
-            client_address(&headers, true, ClientIpHeader::CfConnectingIp)
+            identify(&headers, true, ClientIpHeader::CfConnectingIp)
         };
-        assert_eq!(read(&["1.1.1.1"]), "1.1.1.1".parse().ok());
-        assert_eq!(read(&["2001:db8::1:2:3"]), "2001:db8::".parse().ok());
+        assert_eq!(read(&["1.1.1.1"]), at("1.1.1.1"));
+        assert_eq!(read(&["2001:db8::1:2:3"]), at("2001:db8::"));
         // Unverifiable: never fall back to what else the request claims.
-        assert_eq!(read(&[]), None);
-        assert_eq!(read(&["1.1.1.1, 2.2.2.2"]), None);
-        assert_eq!(read(&["1.1.1.1", "2.2.2.2"]), None);
-        assert_eq!(read(&["unknown"]), None);
+        assert_eq!(read(&[]), Client::Unverified);
+        assert_eq!(read(&["1.1.1.1, 2.2.2.2"]), Client::Unverified);
+        assert_eq!(read(&["1.1.1.1", "2.2.2.2"]), Client::Unverified);
+        assert_eq!(read(&["unknown"]), Client::Unverified);
     }
 }
