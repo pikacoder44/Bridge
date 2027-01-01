@@ -1,4 +1,4 @@
-import { spawn } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
 import { readFile, rm, stat, writeFile } from "node:fs/promises";
 import * as playwright from "@playwright/test";
@@ -647,7 +647,7 @@ test("a session the server forgot does not claim to be reconnecting", async ({ h
   // Product defect: lib/session.ts #onForgotten sets server: "reconnecting" and drops the token,
   // so "Reconnecting to the Bridge server" stays on screen although nothing will ever reconnect.
   let socket: playwright.WebSocketRoute | undefined;
-  await host.routeWebSocket(/\/ws$/, (route) => {
+  await host.routeWebSocket(/\/ws(\?|$)/, (route) => {
     socket = route;
     route.connectToServer();
   });
@@ -657,6 +657,74 @@ test("a session the server forgot does not claim to be reconnecting", async ({ h
   await expect(host.getByText("Reconnecting to the Bridge server")).toHaveCount(0);
 });
 
+/** Starts the Cloudflare server as `pnpm start:worker` does, keeping its storage in `state`. */
+async function startWorker(origin: string, state: string) {
+  const settings = { ALLOWED_ORIGINS: origin, TRUST_PROXY: "false" };
+  const child = spawn(
+    process.execPath,
+    [
+      "node_modules/wrangler/bin/wrangler.js",
+      "dev",
+      "--show-interactive-dev-session=false",
+      `--persist-to=${state}`,
+      ...Object.entries(settings).flatMap(([key, value]) => ["--var", `BRIDGE_${key}:${value}`]),
+    ],
+    // A group of its own: killing Wrangler alone would leave the runtime it started.
+    { cwd: "../worker", stdio: "ignore", detached: process.platform !== "win32" },
+  );
+  const answers = () =>
+    fetch("http://127.0.0.1:8080/health").then(
+      (response) => response.ok,
+      () => false,
+    );
+  await expect.poll(answers, { timeout: 30_000 }).toBe(true);
+  return async () => {
+    if (process.platform === "win32") spawnSync("taskkill", ["/pid", `${child.pid}`, "/t", "/f"]);
+    else process.kill(-child.pid!, "SIGKILL");
+    await expect.poll(answers).toBe(false);
+  };
+}
+
+// Run alone, like the next one.
+test("the Cloudflare server is killed and restarted, and the session goes on", async ({
+  host,
+  guest,
+  baseURL,
+}, info) => {
+  test.skip(
+    !process.env.BRIDGE_E2E_RESTART || process.env.BRIDGE_E2E_BACKEND !== "worker",
+    "set BRIDGE_E2E_RESTART=1 and BRIDGE_E2E_BACKEND=worker with port 8080 free",
+  );
+  test.setTimeout(120_000);
+  const { origin } = new URL(baseURL!);
+  const state = info.outputPath("state");
+  const exchange = async (name: string) => {
+    const file = { name, buffer: randomBytes(3 * MiB) };
+    await choose(host, file);
+    await expectFile(guest, file, () => button(guest, `Accept ${name}`).click());
+  };
+  let kill = await startWorker(origin, state);
+  try {
+    await pair(host, guest);
+    await kill();
+    const reconnecting = (page: Page) => page.getByText("Reconnecting to the Bridge server");
+    await expect(reconnecting(host)).toBeVisible();
+    await exchange("server-down.bin");
+
+    kill = await startWorker(origin, state);
+    for (const page of [host, guest])
+      await expect(reconnecting(page)).toHaveCount(0, { timeout: 30_000 });
+    await expect(host.getByText("The server no longer knows this session")).toHaveCount(0);
+    await exchange("server-back.bin");
+    // Through the server this time: a page that comes back needs it to connect again.
+    await guest.reload();
+    for (const page of [host, guest]) await connected(page);
+    await exchange("after-reload.bin");
+  } finally {
+    await kill();
+  }
+});
+
 // Run alone, with `next start` on the base URL and port 8080 free: the test owns the server.
 test("the signalling server is killed and restarted during a session", async ({
   host,
@@ -664,7 +732,10 @@ test("the signalling server is killed and restarted during a session", async ({
   device,
   baseURL,
 }) => {
-  test.skip(!process.env.BRIDGE_E2E_RESTART, "set BRIDGE_E2E_RESTART=1 with port 8080 free");
+  test.skip(
+    !process.env.BRIDGE_E2E_RESTART || process.env.BRIDGE_E2E_BACKEND === "worker",
+    "set BRIDGE_E2E_RESTART=1 with port 8080 free",
+  );
   test.setTimeout(60_000);
   const start = async () => {
     const child = spawn("../server/target/release/bridge-server", {

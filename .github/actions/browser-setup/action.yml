@@ -22,6 +22,10 @@ runs:
       shell: bash
       working-directory: web
       run: pnpm install --frozen-lockfile
+    - name: Install the Cloudflare server
+      shell: bash
+      working-directory: worker
+      run: pnpm install --frozen-lockfile
     - name: Build the web app
       shell: bash
       working-directory: web

@@ -13,6 +13,7 @@
 | Server: sessions | `server/src/state.rs` | Members, codes, resume tokens, grace |
 | Server: sockets | `server/src/socket.rs` | One task per connection, deadlines |
 | Server: limits, config | `limits.rs`, `config.rs`, `codes.rs` | Rate limits, TURN credentials, ids |
+| Cloudflare server | `worker/src` | The same contract on Workers and Durable Objects, for production: [CLOUDFLARE_PARITY.md](CLOUDFLARE_PARITY.md) |
 | Session | `web/lib/session.ts`, `peer.ts` | Signalling client, peer connections, reconnect, diagnostics |
 | Transfer engine | `web/lib/transfer.ts` | Protocol v2, consent, flow control, resume, hashing. No DOM or WebRTC |
 | Storage | `web/lib/store.ts`, `sink.ts` | IndexedDB blocks, history, saving files |
@@ -23,7 +24,10 @@
 
 See [DECISIONS.md](DECISIONS.md) for product choices. Engineering notes:
 
-- **One origin.** Next.js proxies `/ws` and `/health` to Rust, so the browser needs no server
+- **Two servers, one contract.** Production signalling runs on Cloudflare, which has no process that
+  stays: one object per session, state in storage, sockets that outlive the object's sleep. The Rust
+  server is the reference and needs nothing but itself. The browser does not know which one it has.
+- **One origin.** Locally, Next.js proxies `/ws` and `/health` to Rust, so the browser needs no server
   address and LAN testing exposes one port.
 - **Full mesh.** One connection per pair of members. The member with the smaller id makes offers, so
   offers cannot collide. A file goes to one chosen member.

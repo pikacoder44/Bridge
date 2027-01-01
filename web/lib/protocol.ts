@@ -17,6 +17,20 @@ const iceServer = z.object({
 
 const conn = z.string().min(1).max(64);
 
+/** Sent by a server that cannot ping by itself: how often it wants to hear `PING`. */
+const heartbeatSeconds = z.number().min(5).max(300).optional();
+/** Exactly this text: Cloudflare compares the bytes, and answers without running any code. */
+const PING = '{"type":"ping"}';
+const pong = z.object({ type: z.literal("pong") });
+
+/** Keeps a socket alive if its server asked for that. Stop it with clearInterval. */
+export const heartbeat = (socket: WebSocket, seconds: number | undefined) =>
+  seconds === undefined
+    ? undefined
+    : setInterval(() => {
+        if (socket.readyState === WebSocket.OPEN) socket.send(PING);
+      }, seconds * 1000);
+
 export const signalSchema = z.union([
   z.object({
     conn,
@@ -43,7 +57,12 @@ const radarDevice = z.object({ id: z.string().max(64), name: z.string(), kind: d
 
 /** Messages on the presence socket (docs/DISCOVERY_AND_TRUST.md). */
 export const presenceMessageSchema = z.discriminatedUnion("type", [
-  z.object({ type: z.literal("present"), devices: z.array(radarDevice).max(50) }),
+  pong,
+  z.object({
+    type: z.literal("present"),
+    devices: z.array(radarDevice).max(50),
+    heartbeatSeconds,
+  }),
   z.object({
     type: z.literal("ringing"),
     from: radarDevice,
@@ -57,7 +76,7 @@ export const presenceMessageSchema = z.discriminatedUnion("type", [
   z.object({ type: z.literal("ring-ended"), from: z.string() }),
   z.object({
     type: z.literal("error"),
-    code: z.enum(["bad-message", "discovery-off", "too-many-attempts"]),
+    code: z.enum(["bad-message", "discovery-off", "too-many-attempts", "overloaded"]),
   }),
 ]);
 
@@ -68,6 +87,7 @@ export type PresenceRequest =
   | { type: "answer-ring"; from: string; accept: boolean };
 
 export const serverMessageSchema = z.discriminatedUnion("type", [
+  pong,
   z.object({
     type: z.literal("welcome"),
     peerId: z.string(),
@@ -75,6 +95,7 @@ export const serverMessageSchema = z.discriminatedUnion("type", [
     peers: z.array(peer),
     iceServers: z.array(iceServer),
     invite,
+    heartbeatSeconds,
   }),
   z.object({ type: z.literal("invite"), invite }),
   z.object({ type: z.literal("peer-joined"), peer }),
@@ -91,6 +112,7 @@ export const serverMessageSchema = z.discriminatedUnion("type", [
       "peer-unavailable",
       "expired",
       "too-many-attempts",
+      "overloaded",
     ]),
   }),
 ]);

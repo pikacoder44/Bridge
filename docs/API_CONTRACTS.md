@@ -1,6 +1,11 @@
 # API contracts (signalling v2)
 
-Change a message here, in `server/src/protocol.rs` and in `web/lib/protocol.ts` together.
+Change a message here, in `server/src/protocol.rs`, `worker/src/protocol.ts` and
+`web/lib/protocol.ts` together.
+
+Two servers speak this contract: the Rust one (`server/`) and the one for Cloudflare Workers
+(`worker/`). One web app works with either. Where they differ, [the last table](#the-two-servers)
+says how.
 
 ## HTTP
 
@@ -29,6 +34,17 @@ sessions in memory only.
   can be renewed for at most 30 minutes after `create`. If its only socket drops, the grace period
   is 60 s; a join during that time restores the full 5 minutes.
 
+### Address of the socket
+
+| Address | For |
+| --- | --- |
+| `/ws` | `create` |
+| `/ws?room=ABC` | `join`: the first three characters of the code. `resume`: those before the `.` of the token, if it has one |
+| `/ws?radar` | `announce` |
+
+On Cloudflare this finds the object that holds the session, before the first message can be read. It
+is not secret, and nothing else of a code or token may go into an address. Rust ignores it.
+
 ## Signalling (`/ws`)
 
 JSON text, at most 32 KiB, field `type`. `name` is 1-40 characters after trimming, no control or
@@ -46,7 +62,7 @@ bidi characters; the server rejects others with `bad-message`.
 
 | From server | Meaning |
 | --- | --- |
-| `{type:"welcome", peerId, resumeToken, peers, iceServers, invite}` | Reply to create, join, resume. `peers` = other members `[{id,name,online}]`. `invite` = `{code, expiresInSeconds}` or `null` |
+| `{type:"welcome", peerId, resumeToken, peers, iceServers, invite, heartbeatSeconds?}` | Reply to create, join, resume. `peers` = other members `[{id,name,online}]`. `invite` = `{code, expiresInSeconds}` or `null` |
 | `{type:"invite", invite}` | Live code changed: new, used or expired (`null`). Sent to all members |
 | `{type:"peer-joined", peer}` | New member |
 | `{type:"peer-updated", peer}` | Renamed, went offline or came back |
@@ -63,6 +79,7 @@ bidi characters; the server rejects others with `bad-message`.
 | `expired` | closes | Nobody joined before the code expired |
 | `too-many-attempts` | closes | 5 failed joins/resumes, message budget spent, a rate limit, or no room for another session (5000 in all, or 20 for this visitor) |
 | `bad-message` | closes | Malformed, or not valid in this state |
+| `overloaded` | closes | Cloudflare only: a daily limit is used up, or an object cannot be reached |
 
 `data` (validated by the receiving browser):
 `{conn, description:{type,sdp}}`, `{conn, candidate:{candidate,sdpMid,sdpMLineIndex,usernameFragment}}`
@@ -72,7 +89,10 @@ ask for one, naming the attempt it gave up on. Signals for an old `conn` are ign
 `restart` naming an attempt that has already been replaced. A failed or interrupted connection is
 replaced by a new one; there is no ICE restart, and one `conn` has exactly one offer.
 
-The server pings every 25 s and drops a socket silent for 60 s. Codes: browsers read `O` as `0`,
+**Heartbeat.** Rust pings every 25 s and drops a socket silent for 60 s. The Cloudflare server cannot
+ping without waking its object, so its `welcome` and `present` carry `heartbeatSeconds` (25). The
+browser then sends exactly `{"type":"ping"}` that often and gets `{"type":"pong"}`; Cloudflare
+answers by itself. Without the field the browser sends no pings, which Rust would refuse. Codes: browsers read `O` as `0`,
 `I`/`L` as `1`. Pairing links are `<origin>/#<code>`.
 
 ## Radar (presence socket)
@@ -88,6 +108,19 @@ A second socket to `/ws`, whose first message is `announce`. Rules, scopes and l
 
 Errors on it: `discovery-off` (open), `too-many-attempts` and `bad-message` (close). It cannot send
 the session messages above, and a session socket cannot send these.
+
+## The two servers
+
+| | Rust | Cloudflare |
+| --- | --- | --- |
+| Resume token | 32 hex digits | room number, `.`, 32 hex digits. Stored as SHA-256 |
+| No `Origin` header | allowed | `403` |
+| Silent socket | dropped after 60 s | after 3 minutes, noticed within 5 more, or at the next event in its session |
+| Wrong guesses at one code | 5 per socket, and the visitor's rate | the same, and after 100 by anybody the code is replaced; members get `invite` |
+| Discovery off | `discovery-off` after `announce` | `discovery-off` at once, then the socket closes |
+| In all | 5000 sessions, 10,000 sockets, then `503` | no total: 200 sockets per session or radar scope, then `503`, and the plan's daily limits |
+| Restart | sessions are gone | sockets drop, sessions stay and are resumed |
+| Other HTTP refusals | | `400` impossible room, `426` no upgrade, `500` wrong settings |
 
 ## Device to device
 

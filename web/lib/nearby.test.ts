@@ -106,7 +106,7 @@ describe("radar", () => {
   it("connects to the configured signalling server", () => {
     vi.stubEnv("NEXT_PUBLIC_BRIDGE_SERVER_URL", "https://signal.example");
     session.setDiscoverable(true);
-    expect(socket().url).toBe("wss://signal.example/ws");
+    expect(socket().url).toBe("wss://signal.example/ws?radar");
     vi.unstubAllEnvs();
   });
 

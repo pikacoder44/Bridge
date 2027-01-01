@@ -1,8 +1,165 @@
-# Free-first deployment preparation
+# Deployment
 
-Status: preparation only. No account, domain, DNS, paid service, secret, or public deployment has been created.
+Status: prepared and tested locally. Nothing is deployed, and no Cloudflare account, domain, DNS
+record, secret or paid service has been created.
 
-## Proposed architecture
+| Part | Runs on | Cost |
+| --- | --- | --- |
+| Web app (`web/`) | Vercel Hobby, as before. Personal, non-commercial use only | none |
+| Signalling (`worker/`) | Cloudflare Workers Free with SQLite-backed Durable Objects | none |
+| Files and texts | nowhere: browser to browser | none |
+
+The Rust server (`server/`) stays as the reference, for local use and for hosts that run a process.
+What it does and where the Worker does the same: [CLOUDFLARE_PARITY.md](CLOUDFLARE_PARITY.md). Until
+the steps below are done, the existing deployment keeps working as it is: the new web app also speaks
+to the Rust server.
+
+## Try it locally
+
+No account is needed; Wrangler runs Cloudflare's own runtime on your computer.
+
+```sh
+pnpm run setup
+pnpm build
+pnpm start:worker    # http://localhost:3000, or dev:worker for development
+pnpm check:worker    # format, types and tests
+BRIDGE_E2E_BACKEND=worker pnpm e2e
+```
+
+## Cloudflare account, once
+
+1. Create an account at <https://dash.cloudflare.com/sign-up>. Stay on **Workers Free**: add no payment
+   method, and choose no paid plan anywhere. Free is what a new account has.
+2. Open **Compute (Workers)** once and choose the account's `workers.dev` subdomain, here `NAME`.
+3. On your computer:
+
+   ```sh
+   cd worker
+   pnpm install --frozen-lockfile
+   pnpm exec wrangler login
+   pnpm exec wrangler whoami
+   ```
+
+## Preview deployment
+
+This is a Worker of its own, `bridge-signalling-preview`, with objects of its own. It is the place to
+check what cannot be checked locally: that Cloudflare really names visitors and that the name cannot
+be forged. Locally there is no edge, and `wrangler dev` believes a forged `CF-Connecting-IP`.
+
+1. Deploy it for the probe only:
+
+   ```sh
+   pnpm exec wrangler deploy --env preview --var BRIDGE_ALLOWED_ORIGINS:https://probe.invalid
+   ```
+
+2. Run [the check with two networks](#turning-on-per-visitor-limits), from its step 2, with the server
+   `https://bridge-signalling-preview.NAME.workers.dev`. Every line must say PASS. Variables, root
+   directory and logs in those steps are Render's; here they are already set.
+3. To try it with a web app, put that app's exact origin in `env.preview.vars` of
+   `worker/wrangler.jsonc`, run `pnpm exec wrangler deploy --env preview`, and build the web app with
+   `NEXT_PUBLIC_BRIDGE_SERVER_URL=https://bridge-signalling-preview.NAME.workers.dev`. Vercel's preview
+   deployments each have their own origin, which must be listed in full; there are no wildcards.
+
+## Production deployment
+
+1. In `worker/wrangler.jsonc`, set the top-level `BRIDGE_ALLOWED_ORIGINS` to the exact origin of the web
+   app, such as `https://YOUR-PROJECT.vercel.app`: no path, no slash at the end. Until then it refuses
+   everyone.
+2. Deploy, and look:
+
+   ```sh
+   pnpm exec wrangler deploy --env=""
+   curl https://bridge-signalling.NAME.workers.dev/health    # {"status":"ok"}
+   ```
+
+3. In Vercel, set this for Production, and redeploy, because it is fixed when the app is built:
+
+   ```dotenv
+   NEXT_PUBLIC_BRIDGE_SERVER_URL=https://bridge-signalling.NAME.workers.dev
+   ```
+
+   A server address only: no `/ws`, no path. The Content Security Policy is made from it.
+4. Pair two devices on one network, then on two. Then retire the old server.
+
+**Going back.** Set the variable to the old server's address and redeploy the web app, or
+`pnpm exec wrangler rollback --env=""` for an earlier version of the Worker. Keep the old server until you are
+sure.
+
+**Later deployments** cut every signalling socket. Browsers reconnect by themselves and resume their
+sessions; transfers between devices are not touched.
+
+## Settings
+
+Variables are in `worker/wrangler.jsonc`, once for production (top level) and once for preview.
+
+| Variable | Production | Meaning |
+| --- | --- | --- |
+| `BRIDGE_ALLOWED_ORIGINS` | your web app | Exact origins, separated by commas. Empty lets nobody in |
+| `BRIDGE_TRUST_PROXY` | `true` | Believe `CF-Connecting-IP`. Right behind Cloudflare's edge, and nowhere else: `pnpm start:worker` sets `false` |
+| `BRIDGE_DISCOVERY` | `off` | The radar. Never `server` in public: every visitor would see every other |
+| `BRIDGE_STUN_URLS` | empty | See below |
+| `BRIDGE_TURN_URLS` | empty | No relay is planned |
+| `BRIDGE_TURN_SECRET` | not set | Only with TURN, and only by `pnpm exec wrangler secret put BRIDGE_TURN_SECRET` |
+
+A wrong value answers every connection with `500`. Cloudflare's request logs stay off
+(`observability`), because they hold visitors' addresses. `wrangler tail` shows them live: avoid it.
+
+## Free limits
+
+Cloudflare counts per account and day, from 00:00 UTC. Measured by `worker/test/budget.test.ts` for one
+pairing of two devices with 26 signals:
+
+| Limit | A day | One pairing | Enough for about |
+| --- | --- | --- | --- |
+| Worker requests | 100,000 | 2 | 50,000 pairings |
+| Durable Object requests | 100,000 | 15 | 6,600 |
+| SQLite rows written | 100,000 | 29 | **3,400** |
+| SQLite rows read | 5 million | not measured, a few dozen | not the limit |
+| Duration | 13,000 GB-s | only while code runs: objects hibernate | not the limit |
+| Stored data | 5 GB in all | a few KB, deleted with the session | not the limit |
+| CPU for each request | 10 ms | not measured on Cloudflare | see [the checks](#before-opening-it-to-the-public) |
+
+Reconnecting, adding devices and the radar cost more. A session left open costs about 290 requests and
+as many rows a day for the alarm that looks for vanished devices, every 5 minutes; nothing else polls.
+Heartbeats are free.
+
+What people notice when a limit is reached:
+
+| Used up | New visitors | People already connected |
+| --- | --- | --- |
+| Durable Object requests, or rows | "Bridge has too many visitors right now. Try again later." | Transfers go on. Adding or reconnecting devices may fail until midnight UTC |
+| Worker requests | Cloudflare answers with error 1027. The page says it is still reaching the server, and after 90 s that it could not | The same |
+
+Nothing is charged, and nothing is upgraded by itself.
+
+## Known limits of this design
+
+- **One hostile visitor can use up a day.** Every request counts, also one that is refused, and
+  100,000 are soon sent. Code cannot prevent that: it runs after the request was counted. Blocking
+  earlier takes a rate limiting rule, which Cloudflare offers only for a domain of your own, not for
+  `workers.dev`. Nothing leaks and nothing is charged, but Bridge stands still until midnight UTC.
+- **No relay, so not every pair of devices can connect.** Without STUN and TURN, two devices connect
+  only where they reach each other directly, in practice on one ordinary network. STUN helps across many
+  home networks, never all: symmetric NAT, many mobile networks and strict firewalls need a TURN relay,
+  and none is included. STUN's operator sees your users' addresses, so choose one deliberately and
+  add it to the privacy text. Bridge tells people when two devices cannot connect.
+- Vercel Hobby is for personal, non-commercial use.
+
+## Before opening it to the public
+
+- [x] Every behaviour of the Rust server, hibernation, restarts, limits and overload: local tests.
+- [ ] The probe says PASS on every line against the preview Worker, from two networks.
+- [ ] CPU time in the dashboard (Workers, Metrics) stays below 10 ms for the 99th percentile.
+- [ ] Pairing on one network and on two; on a phone that locks and comes back.
+- [ ] A deployment during a session: both devices resume.
+- [ ] Metrics after a day match the table above.
+- [ ] Physical devices ([BROWSER_COMPATIBILITY.md](BROWSER_COMPATIBILITY.md)).
+- [ ] You accept that one hostile visitor can stop the service for a day.
+
+## Previous plan: Render
+
+Kept for going back, and because the check with two networks is described here. Not needed for
+Cloudflare.
 
 Use the free Vercel Hobby project for the Next.js frontend and a free Render web service for the existing Rust/Axum signalling server.
 
@@ -15,7 +172,7 @@ Use the free Vercel Hobby project for the Next.js frontend and a free Render web
 
 This avoids buying a domain or VPS. It is an experimental beta topology, not a production uptime promise.
 
-## How the two halves connect
+### How the two halves connect on Render
 
 With `NEXT_PUBLIC_BRIDGE_SERVER_URL` set at build time, the browser opens both sockets (session and
 radar) straight to that server, the Content Security Policy adds exactly its `https` and `wss`
@@ -26,7 +183,7 @@ The value is a server address only (`https://name.onrender.com`): no path, query
 wildcard. The build fails on anything else, and a Vercel build fails without an `https` address.
 Preview deployments have their own origins, which the server refuses unless listed.
 
-## Vercel setup
+### Vercel setup
 
 Create a project from `pikacoder44/Bridge`:
 
@@ -50,7 +207,7 @@ Vercel supports WebSockets in Functions, but this architecture keeps the existin
 - https://vercel.com/docs/functions/websockets
 - https://vercel.com/docs/plans/hobby
 
-## Render setup
+### Render setup
 
 Create a Render Blueprint from `render.yaml`. It builds the Rust crate under `server/` and checks
 `/health`. Render assigns `PORT`; the server then listens on `0.0.0.0`. Do not set `BRIDGE_BIND`
@@ -69,7 +226,7 @@ addresses, so choose it deliberately and say so in the privacy text.
 
 Keep `BRIDGE_DISCOVERY=off`, `BRIDGE_TRUST_PROXY=false`, and TURN unconfigured until the check below.
 
-## Turning on per-visitor limits
+### Turning on per-visitor limits
 
 Until this is done, one visitor can stop everyone else from pairing
 ([SECURITY.md](SECURITY.md#m1-pairing-denial-of-service-open-until-visitors-are-told-apart)).
@@ -160,7 +317,7 @@ Render free services sleep after 15 minutes without inbound traffic, can restart
 - https://render.com/docs/free
 - https://render.com/docs/websocket
 
-## Before opening it to the public
+### Before opening it to the public
 
 | Issue | State | Effect |
 | --- | --- | --- |
@@ -172,7 +329,7 @@ Render free services sleep after 15 minutes without inbound traffic, can restart
 
 Never set `BRIDGE_DISCOVERY=server` on a public server: every visitor would see every other.
 
-## Honest free-tier limitations
+### Honest free-tier limitations
 
 - This is a limited test deployment, not reliable 24/7 production hosting.
 - Render restarts and sleep discard pairing sessions, which live in memory.
@@ -180,7 +337,7 @@ Never set `BRIDGE_DISCOVERY=server` on a public server: every visitor would see 
 - Free-tier quotas can pause or restrict service.
 - Vercel Hobby is for personal, non-commercial use; review its terms before a commercial launch.
 
-## Pre-deploy checks
+### Pre-deploy checks
 
 Done locally (page and signalling server on different origins, the server behind TLS):
 
@@ -197,6 +354,6 @@ On the real services:
 - [ ] Radar unavailable and no TURN credentials issued.
 - [ ] Physical-device checks ([BROWSER_COMPATIBILITY.md](BROWSER_COMPATIBILITY.md)).
 
-## Upgrade path
+### Upgrade path
 
 When funds become available, move signalling to an always-on host and add a dedicated Coturn relay with TLS, private/host-address deny rules, per-client credential issuance limits, bandwidth caps and monitoring. A custom domain remains optional; Vercel and Render hostnames can be retained for a beta.

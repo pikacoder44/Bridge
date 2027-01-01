@@ -64,3 +64,15 @@ proves less than over HTTPS.
 ## 2026-12-29: "Direct" only when both candidates are host or srflx
 
 A `prflx` or unknown candidate may turn out to be a relay, so the page says only "Connected".
+
+## 2027-01-01: Production signalling on Cloudflare Workers Free
+
+It costs nothing, does not fall asleep for a minute like a free web service, tells visitors apart, and
+sessions survive a restart. Cost: a second implementation of the contract, daily limits anyone can use
+up, and session state on disk while a session lasts. The Rust server stays.
+
+## 2027-01-01: The first three characters of a code name its room
+
+Otherwise every pairing needs a directory of codes, which is one more object to call and to keep in
+step, and a request with the code in it before the socket opens. Cost: 15 of 40 bits are not secret, so
+wrong guesses are also counted for each code.

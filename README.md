@@ -22,5 +22,6 @@ pnpm dev:https  # the same over HTTPS, needs Docker; see deploy/README.md
 
 - [Product](docs/PRODUCT_SPEC.md): what Bridge does and does not do
 - [Architecture](docs/ARCHITECTURE.md) and [contracts](docs/API_CONTRACTS.md)
+- [Deployment](docs/PRODUCTION_DEPLOYMENT.md): Vercel and Cloudflare, without cost
 - [Security](docs/SECURITY.md) and [privacy](docs/PRIVACY.md)
 - [Roadmap](docs/ROADMAP.md)

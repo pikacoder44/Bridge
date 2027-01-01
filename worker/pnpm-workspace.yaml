@@ -1,0 +1,7 @@
+allowBuilds:
+  esbuild: false
+  sharp: false
+  workerd: false
+# Used by Wrangler on a developer's computer only; the versions it asks for have known flaws.
+overrides:
+  ws: ^8.23.4

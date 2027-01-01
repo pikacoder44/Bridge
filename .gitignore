@@ -32,3 +32,7 @@ coverage/
 CLAUDE.md
 CLAUDE.local.md
 AGENTS.md
+
+# Wrangler, local state and variables
+.wrangler/
+.dev.vars*
