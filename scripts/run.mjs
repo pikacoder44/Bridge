@@ -4,6 +4,8 @@
 //   node scripts/run.mjs --start   production build (run `pnpm build` first)
 //   node scripts/run.mjs --https   behind Caddy with a self-signed certificate (needs Docker), for
 //                                  localhost and your network; add --start for the production build
+//   --worker with any of these but --https: the Cloudflare server, run locally by Wrangler, in
+//                                  place of the Rust one. Needs no account.
 // The radar (BRIDGE_DISCOVERY) is on for development, --lan and --https, off for --start alone.
 import { spawn } from "node:child_process";
 import { existsSync } from "node:fs";
@@ -14,6 +16,8 @@ const root = path.dirname(import.meta.dirname);
 const lan = process.argv.includes("--lan");
 const start = process.argv.includes("--start");
 const https = process.argv.includes("--https");
+const worker = process.argv.includes("--worker");
+if (worker && https) throw new Error("--worker cannot be used with --https.");
 
 const envFile = path.join(root, ".env");
 if (existsSync(envFile)) process.loadEnvFile(envFile);
@@ -78,12 +82,41 @@ const env = {
   PATH: [process.env.PATH, path.join(os.homedir(), ".cargo", "bin")].join(path.delimiter),
 };
 const next = path.join(root, "web/node_modules/next/dist/bin/next");
+
+/** The Cloudflare server in workerd, its real runtime. */
+function startWorker() {
+  const split = process.env.BRIDGE_BIND.lastIndexOf(":");
+  const settings = {
+    BRIDGE_ALLOWED_ORIGINS: process.env.BRIDGE_ALLOWED_ORIGINS,
+    BRIDGE_DISCOVERY: process.env.BRIDGE_DISCOVERY || "off",
+    // Next.js passes on whatever address a visitor claims, so none is believed here.
+    BRIDGE_TRUST_PROXY: "false",
+    BRIDGE_STUN_URLS: process.env.BRIDGE_STUN_URLS ?? "",
+    BRIDGE_TURN_URLS: process.env.BRIDGE_TURN_URLS ?? "",
+    BRIDGE_TURN_SECRET: process.env.BRIDGE_TURN_SECRET ?? "",
+  };
+  return spawn(
+    process.execPath,
+    [
+      path.join(root, "worker/node_modules/wrangler/bin/wrangler.js"),
+      "dev",
+      ...["--ip", process.env.BRIDGE_BIND.slice(0, split)],
+      ...["--port", process.env.BRIDGE_BIND.slice(split + 1)],
+      "--show-interactive-dev-session=false",
+      ...Object.entries(settings).flatMap(([key, value]) => ["--var", `${key}:${value}`]),
+    ],
+    { cwd: path.join(root, "worker"), env, stdio: "inherit" },
+  );
+}
+
 const children = [
-  spawn("cargo", ["run", ...(start ? ["--release"] : [])], {
-    cwd: path.join(root, "server"),
-    env,
-    stdio: "inherit",
-  }),
+  worker
+    ? startWorker()
+    : spawn("cargo", ["run", ...(start ? ["--release"] : [])], {
+        cwd: path.join(root, "server"),
+        env,
+        stdio: "inherit",
+      }),
   spawn(
     process.execPath,
     [next, start ? "start" : "dev", "-p", port, "-H", lan && !https ? "0.0.0.0" : "127.0.0.1"],

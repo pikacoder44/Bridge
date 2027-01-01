@@ -44,9 +44,28 @@ An operator who adds a STUN or TURN server, or a logging proxy, must add that to
   sees the same things as without it.
 - STUN and TURN are off by default.
 
+## On Cloudflare
+
+The table below is about the Rust server. On Cloudflare (`worker/`) the same data is held for the same
+time, with these differences:
+
+- **It is written to disk**, in Cloudflare's SQLite storage, because an object may leave memory at any
+  time: member ids, device names, the pairing code, deadlines, and resume tokens as SHA-256. Handshake
+  messages are never stored. All of it is deleted when the session ends. Only while the free plan's
+  daily limit is used up may that wait: until the alarm can run, or the room number is next used.
+- Cloudflare can restore an object's storage to any point of the last 30 days. Bridge never does, but
+  whoever runs the account could.
+- **Addresses are not stored.** Limits are kept under an id computed from the address. It cannot be
+  turned back directly, but whoever runs the account could check whether a given address is among them.
+  The entry is deleted a few minutes after the visitor holds nothing any more.
+- Cloudflare itself sees the address of every visitor, as any host does. Bridge keeps its request logs
+  off.
+- Add to the notice for users: "While a session lasts, Cloudflare stores your device name and the
+  pairing code for us."
+
 ## Server memory and logs
 
-Nothing is written to disk by the signalling server. A restart forgets everything.
+Nothing is written to disk by the Rust server. A restart forgets everything.
 
 | Held in memory | Until |
 | --- | --- |

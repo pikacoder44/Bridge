@@ -8,6 +8,8 @@
 | `pnpm dev:lan` | The same, reachable from your network. Prints the addresses |
 | `pnpm check` | Format, lint, types and unit tests for both halves |
 | `pnpm check:web`, `pnpm check:server` | One half; safe to run at the same time |
+| `pnpm dev:worker`, `pnpm start:worker` | Like `dev` and `start` with the Cloudflare server in place of the Rust one, in Cloudflare's own runtime. No account needed |
+| `pnpm check:worker` | Format, types and tests of `worker/` |
 | `pnpm test:scripts` | Tests of `scripts/probe-limits.mjs` against a stand-in server that misbehaves. Part of `check:web` |
 | `pnpm build`, then `pnpm start` | Production build |
 | `pnpm e2e` | Browser tests against the production build. Run `pnpm build` first |
@@ -34,6 +36,7 @@ the tests).
 
 | Variable | Effect |
 | --- | --- |
+| `BRIDGE_E2E_BACKEND=worker` | The Cloudflare server in place of the Rust one |
 | `BRIDGE_E2E_PEER=firefox` | In `bridge.spec.ts`, every device except the first is Firefox |
 | `BRIDGE_E2E_CHANNEL=chrome` or `msedge` | An installed Chrome or Edge in place of the bundled Chromium |
 | `BRIDGE_E2E_RELAY=1` | Adds the relay tests; `compat.spec.ts` pairs use the relay only. Coturn must run |
@@ -74,6 +77,22 @@ cd web && pnpm start &
 BRIDGE_E2E_URL=http://localhost:3000 BRIDGE_E2E_RESTART=1 pnpm exec playwright test -g restarted
 ```
 
+With `BRIDGE_E2E_BACKEND=worker` the same command starts and kills `wrangler dev` instead. There the
+session must survive: both devices resume, and another can join.
+
+## Cloudflare server
+
+`worker/test` runs inside workerd, the runtime Cloudflare uses, with real Durable Objects, SQLite
+storage, alarms and WebSockets. Nothing there is a stand-in, except where a daily limit has to run out.
+Hibernation is real too: the tests evict an object while its sockets stay open, or cut them as a
+deployment does.
+
+What only the real service can show: that the edge names visitors truthfully, CPU time, how the daily
+limits behave, and when an object really goes to sleep. See
+[PRODUCTION_DEPLOYMENT.md](PRODUCTION_DEPLOYMENT.md#before-opening-it-to-the-public).
+
+On Windows, `cargo` needs the Visual Studio C++ build tools; `worker/` does not.
+
 ## Continuous integration
 
 `.github/workflows/ci.yml` runs on GitHub's Ubuntu 24.04 machines for pull requests, `main` and
@@ -83,10 +102,12 @@ BRIDGE_E2E_URL=http://localhost:3000 BRIDGE_E2E_RESTART=1 pnpm exec playwright t
 | --- | --- |
 | Web checks | Format, lint, types, unit tests with coverage thresholds (`web/lib` only), build |
 | Rust checks | Format, Clippy, tests, with the lockfile enforced |
+| Worker checks | Format, types, tests |
 | Chromium suite, Firefox suite | Every browser test, without and with `BRIDGE_E2E_PEER=firefox` |
 | WebKit tests | Every test with WebKit in it, on its own |
 | WebKit trust test, 20 times | "webkit trusts chromium: one way" |
 | Server restart test | See above |
+| The same on the Worker | The browser suites, WebKit tests and restart test with `BRIDGE_E2E_BACKEND=worker` |
 
 The relay tests are skipped: they need Coturn. A failed browser job keeps its Playwright report, with
 traces, for 7 days on the run's page.
@@ -114,7 +135,8 @@ browsers through the relay. Stop it with `docker compose --env-file .env down`.
 
 ## Deployment
 
-Run the Rust binary and `next start` behind an HTTPS reverse proxy. Route `/ws` straight to Rust
+See [PRODUCTION_DEPLOYMENT.md](PRODUCTION_DEPLOYMENT.md). On a machine of your own instead: run the
+Rust binary and `next start` behind an HTTPS reverse proxy. Route `/ws` straight to Rust
 and the rest to Next.js. Follow the checklist in [SECURITY.md](SECURITY.md).
 
 ## WebKit

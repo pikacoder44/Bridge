@@ -25,7 +25,8 @@ Threat model and review findings, current as of the review of the radar and trus
 - **Sessions.** A device can signal only members of its own session, and the server sets `from`.
   Resume tokens are 128 random bits, rotated on each resume, kept in `sessionStorage`.
 - **Codes.** 40 random bits from a CSPRNG, usable once, valid for 10 minutes. A socket is closed
-  after 5 wrong guesses, and join attempts are rate limited.
+  after 5 wrong guesses, and join attempts are rate limited. On Cloudflare the first 15 bits are not
+  secret: [see below](#the-cloudflare-server).
 - **Consent.** File bytes are ignored until accepted, and a file that exceeds its announced size
   fails. A file is re-accepted without asking only after it was accepted from the same member, and a
   failing one only three times. Stored partial files are reused only for the member they came from.
@@ -104,13 +105,51 @@ What remains:
   replaced or expires. If the inviter leaves a session that others stay in, that code is not
   replaced.
 
+## The Cloudflare server
+
+`worker/` keeps every rule of the Rust server ([CLOUDFLARE_PARITY.md](CLOUDFLARE_PARITY.md)). What is
+different for security:
+
+- **Who a visitor is.** Only `CF-Connecting-IP`, one valid address, and only with
+  `BRIDGE_TRUST_PROXY=true`. Cloudflare's edge sets it on every request, and a Worker has no other way
+  in, so a visitor cannot reach it around the edge. `X-Forwarded-For`, `True-Client-IP` and the rest
+  are never read. Requests by other people's Workers (`CF-Worker`), and any without a valid address,
+  share one visitor's allowance. Durable Objects are not reachable from outside, and get a request the
+  Worker builds itself.
+- **This was not tested against Cloudflare.** Locally there is no edge: `wrangler dev` believes a
+  forged `CF-Connecting-IP`, which the probe shows. The probe must pass on the preview Worker first
+  ([PRODUCTION_DEPLOYMENT.md](PRODUCTION_DEPLOYMENT.md#preview-deployment)).
+- **Room numbers.** The first three characters of a code find its session and travel in the address of
+  the socket, where a log could keep them. For a stranger nothing changes: 40 bits to guess. Someone who
+  saw an earlier code of the same session, or such an address, has 25 bits left. So guesses are also
+  counted for each code, whoever makes them, and after 100 the code is replaced: a chance of 1 in
+  335,000 for each code. The new code expires when the old one would have, so guessing keeps no code
+  alive. A guess costs about 3 of the day's 100,000 row writes, so even all of them, spent on one known
+  room that always has a code, give about 1 in 900 a day. Whoever gets in is shown to the others, and
+  still needs their consent for each file. Someone who knows the room number can use this to make a code
+  change every few minutes; the new one appears on the screen.
+- **Resume tokens** are stored as SHA-256, so stored data cannot resume a session.
+- **Origin** is required, and compared as a whole.
+- **Logs.** Request logs are off. The Worker logs the kind of an error, never what a request held.
+
+### M6. The daily limit can be used up: open
+
+Everybody shares the 100,000 requests a day of the free plan. One person with a script can spend them,
+since refused requests count too, and then nobody can pair until midnight UTC. That can take minutes,
+or about 5 hours from one address that keeps to every limit
+([how it counts](PRODUCTION_DEPLOYMENT.md#free-limits)). The visitor limits keep one
+visitor from taking the others' sessions, not from this. Open transfers go on, nothing leaks, and
+nothing is charged. Stopping it takes a rate limiting rule in front of the Worker, which needs a domain
+of your own on Cloudflare.
+
 ## Findings
 
 | Id | Severity | Finding | Status |
 | --- | --- | --- | --- |
 | H1 | High | Safety codes could be made to match | Fixed |
 | H2 | High | TURN relay reached private addresses | Fixed for the ranges probed |
-| M1 | Medium | One client can stop everyone pairing | Fixed in code where a proxy names visitors; **open on Render until that is verified and turned on** |
+| M1 | Medium | One client can stop everyone pairing | Fixed in code where a proxy names visitors; **open on Render until that is verified and turned on**. On Cloudflare turned on, to be verified with the probe |
+| M6 | Medium | On Cloudflare's free plan one client can use up the day's requests | Open |
 | M2 | Medium | The default rate limit is shared | Fixed behind the HTTPS front; accepted otherwise |
 | M3 | Medium | A trusted `X-Forwarded-For` could be forged | Fixed behind the HTTPS front; documented otherwise |
 | L1 | Low | Codes and tokens in trace logs | Fixed |
@@ -265,6 +304,8 @@ traffic.
 
 ## Dependencies
 
+`pnpm audit` in `worker/`: no known vulnerabilities (2027-01-01), with `ws`, which only the local
+tools use, raised to a fixed version.
 `pnpm audit` in `web/`: no known vulnerabilities (2026-12-29). `cargo audit` 0.23.0 on `server/Cargo.lock`: 123 crates,
 1695 advisories, none reported. Yanked crates were not checked (no local crates.io index).
 

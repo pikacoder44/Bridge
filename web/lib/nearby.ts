@@ -1,6 +1,7 @@
 // The radar's side of the browser (docs/DISCOVERY_AND_TRUST.md): the presence socket and the one
 // invitation each way. Nothing is ever accepted here without a call from the user.
 import {
+  heartbeat,
   parse,
   presenceMessageSchema,
   readName,
@@ -40,6 +41,7 @@ export class Nearby {
   #answerTimer?: ReturnType<typeof setTimeout>;
   #sentTimer?: ReturnType<typeof setTimeout>;
   #receivedTimer?: ReturnType<typeof setTimeout>;
+  #heartbeat?: ReturnType<typeof setInterval>;
   #attempts = 0;
   /** The announcement the server has from the current socket. */
   #announced?: string;
@@ -215,7 +217,7 @@ export class Nearby {
   #connect() {
     this.#close();
     this.#set({ status: "connecting" });
-    const socket = new WebSocket(websocketUrl("/ws"));
+    const socket = new WebSocket(websocketUrl("/ws", "?radar"));
     this.#socket = socket;
     this.#answerTimer = setTimeout(() => this.#lost(), ANSWER_TIMEOUT_MS);
     socket.onopen = () => this.#announce();
@@ -232,6 +234,7 @@ export class Nearby {
   #close() {
     clearTimeout(this.#retry);
     clearTimeout(this.#answerTimer);
+    clearInterval(this.#heartbeat);
     const socket = this.#socket;
     this.#socket = this.#announced = undefined;
     if (socket) {
@@ -285,6 +288,8 @@ export class Nearby {
       case "present": {
         clearTimeout(this.#answerTimer);
         this.#attempts = 0;
+        clearInterval(this.#heartbeat);
+        this.#heartbeat = heartbeat(this.#socket!, message.heartbeatSeconds);
         const devices = message.devices.flatMap((d) => named(d) ?? []);
         this.#set({ status: "on", devices });
         // An invitation that was waiting for the socket can go now.
@@ -326,7 +331,8 @@ export class Nearby {
         return;
       }
       case "error":
-        if (message.code === "too-many-attempts") return this.#lost(CROWDED_MS);
+        if (message.code === "too-many-attempts" || message.code === "overloaded")
+          return this.#lost(CROWDED_MS);
         // A server without discovery says so, or does not know the message at all.
         return this.#unavailable();
     }

@@ -30,9 +30,17 @@ export function backend(configured: string | undefined) {
   return { http: `http${s}://${url.host}`, ws: `ws${s}://${url.host}` };
 }
 
-export function websocketUrl(path: "/ws"): string {
+/** The room number: how the Cloudflare server finds the session a code or resume token belongs to
+ *  (docs/API_CONTRACTS.md). The Rust server ignores it, and its tokens have none. */
+export function roomQuery(secret: { code: string } | { resumeToken: string }): string {
+  if ("code" in secret) return `?room=${secret.code.slice(0, 3)}`;
+  const room = /^([0-9A-Z]{3})\./.exec(secret.resumeToken)?.[1];
+  return room ? `?room=${room}` : "";
+}
+
+export function websocketUrl(path: "/ws", query = ""): string {
   // Spelled out in full so that Next.js can inline it into the browser bundle.
   const external = backend(process.env.NEXT_PUBLIC_BRIDGE_SERVER_URL);
-  if (external) return `${external.ws}${path}`;
-  return `${location.protocol === "https:" ? "wss" : "ws"}://${location.host}${path}`;
+  if (external) return `${external.ws}${path}${query}`;
+  return `${location.protocol === "https:" ? "wss" : "ws"}://${location.host}${path}${query}`;
 }

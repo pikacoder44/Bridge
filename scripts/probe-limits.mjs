@@ -176,6 +176,14 @@ class Connection extends EventEmitter {
     });
   }
 
+  /** A server on Cloudflare does not ping. It asks to be pinged, in exactly these bytes. */
+  beat(seconds) {
+    if (!(seconds > 0)) return;
+    const ping = () => this.#write(0x1, Buffer.from('{"type":"ping"}'));
+    const timer = setInterval(ping, seconds * 1000);
+    this.lost.then(() => clearInterval(timer));
+  }
+
   /** Says goodbye, and does not wait long for the other side to. */
   close() {
     if (this.#closing || this.ended !== null) return;
@@ -214,14 +222,14 @@ function start(path, headers) {
 }
 
 /** `{ connection }`, `{ status }` if HTTP refused the upgrade, or `{ failed }`. */
-function connect(headers) {
+function connect(path, headers) {
   if (stopping) return Promise.resolve({ failed: "stopped" });
   return new Promise((resolve) => {
     const key = randomBytes(16).toString("base64");
     const accept = createHash("sha1")
       .update(`${key}258EAFA5-E914-47DA-95CA-C5AB0DC85B11`)
       .digest("base64");
-    const { request, answered } = start("/ws", {
+    const { request, answered } = start(path, {
       connection: "Upgrade",
       upgrade: "websocket",
       "sec-websocket-version": "13",
@@ -257,14 +265,19 @@ const isWelcome = (message) =>
 /** Opens a socket and creates or joins: `{ welcome, connection }`, `{ code }` for the server's error,
  *  `{ status }` or `{ failed }`. */
 async function enter(message, headers = {}) {
-  const { connection, ...refused } = await connect(headers);
+  // Where a server on Cloudflare finds the session. The Rust one ignores it.
+  const path = message.code ? `/ws?room=${message.code.slice(0, 3)}` : "/ws";
+  const { connection, ...refused } = await connect(path, headers);
   if (!connection) return refused;
   const outcome = await connection.ask(
     message,
     ({ type }) => type === "welcome" || type === "error",
   );
   const answer = outcome.message;
-  if (answer?.type === "welcome" && isWelcome(answer)) return { welcome: answer, connection };
+  if (answer?.type === "welcome" && isWelcome(answer)) {
+    connection.beat(answer.heartbeatSeconds);
+    return { welcome: answer, connection };
+  }
   connection.close();
   if (answer?.type === "error" && typeof answer.code === "string") return { code: answer.code };
   return { failed: outcome.failed ?? "a malformed message" };

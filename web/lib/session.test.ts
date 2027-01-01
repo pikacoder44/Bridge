@@ -174,6 +174,94 @@ describe("BridgeSession", () => {
     vi.unstubAllEnvs();
   });
 
+  it("tells the server which room a code or token belongs to, and nothing more", () => {
+    session.join("ABCD2345");
+    expect(socket().url).toBe("ws://bridge.test/ws?room=ABC");
+    socket().onopen!();
+    socket().receive(welcome("ABC.0123"));
+    socket().onclose!();
+    vi.advanceTimersByTime(1000);
+    expect(socket().url).toBe("ws://bridge.test/ws?room=ABC");
+    socket().onopen!();
+    // The Rust server's tokens name no room.
+    socket().receive(welcome("abc0123"));
+    socket().onclose!();
+    vi.advanceTimersByTime(1000);
+    expect(socket().url).toBe("ws://bridge.test/ws");
+  });
+
+  it("pings only a server that asks for it, and stops with the socket", () => {
+    const pings = (from: FakeSocket) => from.sent.filter((m) => m.type === "ping").length;
+    session.create();
+    socket().onopen!();
+    socket().receive(welcome("t"));
+    vi.advanceTimersByTime(120_000);
+    expect(pings(socket())).toBe(0);
+
+    session.create();
+    const first = socket();
+    first.onopen!();
+    first.receive({ ...welcome("t"), heartbeatSeconds: 25 });
+    vi.advanceTimersByTime(60_000);
+    expect(pings(first)).toBe(2);
+    first.receive({ type: "pong" });
+    expect(session.getSnapshot()).toMatchObject({ server: "online", phase: { name: "session" } });
+    first.onclose!();
+    vi.advanceTimersByTime(60_000);
+    expect(pings(first)).toBe(2);
+  });
+
+  it("explains an overloaded server, but never gives up a session for it", () => {
+    session.create();
+    socket().onopen!();
+    socket().receive({ type: "error", code: "overloaded" });
+    expect(session.getSnapshot().phase).toMatchObject({
+      name: "idle",
+      error: expect.stringContaining("too many visitors"),
+    });
+
+    session.create();
+    socket().onopen!();
+    socket().receive(welcome("t"));
+    socket().onclose!();
+    vi.advanceTimersByTime(1000);
+    socket().onopen!();
+    socket().receive({ type: "error", code: "overloaded" });
+    socket().onclose!();
+    expect(session.getSnapshot()).toMatchObject({
+      phase: { name: "session" },
+      server: "reconnecting",
+    });
+    vi.advanceTimersByTime(3000);
+    expect(tab.getItem("bridge.resume")).toBe("t");
+    socket().onopen!();
+    expect(socket().sent[0]).toEqual({ type: "resume", resumeToken: "t" });
+  });
+
+  it("repeats a new name whenever it resumes, in case the server lost it", () => {
+    const names = () =>
+      socket()
+        .sent.filter((m) => m.type === "rename")
+        .map((m) => m.name);
+    const drop = () => {
+      socket().onclose!();
+      vi.advanceTimersByTime(1000);
+      socket().onopen!();
+      socket().receive(welcome("t"));
+    };
+    session.create();
+    socket().onopen!();
+    socket().receive(welcome("t"));
+    drop();
+    expect(names()).toEqual([]);
+    session.rename("Tablet");
+    expect(names()).toEqual(["Tablet"]);
+    for (let i = 0; i < 2; i++) {
+      drop();
+      expect(names()).toEqual(["Tablet"]);
+    }
+  });
+
   it("resumes with the latest token after the socket drops, and forgets it on leave", () => {
     session.create();
     socket().onopen!();

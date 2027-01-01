@@ -3,6 +3,7 @@ import { currentCertificate, forgetIdentity, prepareCertificate } from "./identi
 import { deviceKindOf, Nearby, OFF } from "./nearby";
 import { Peer, safetyCodeFor, selectedPair, type PeerEvents } from "./peer";
 import {
+  heartbeat,
   parse,
   readCode,
   readName,
@@ -11,7 +12,7 @@ import {
   type ServerMessage,
   type Signal,
 } from "./protocol";
-import { websocketUrl } from "./server-url";
+import { roomQuery, websocketUrl } from "./server-url";
 import { canSaveToDisk } from "./sink";
 import {
   addHistory,
@@ -73,6 +74,7 @@ const ERRORS = {
   "resume-failed": ENDED,
   expired: "The code expired before anyone used it. Create a new one.",
   "too-many-attempts": "Too many attempts. Wait a minute and try again.",
+  overloaded: "Bridge has too many visitors right now. Try again later.",
 };
 
 export const INITIAL: Snapshot = {
@@ -133,6 +135,7 @@ export class BridgeSession implements Bridge {
   #retry?: ReturnType<typeof setTimeout>;
   #welcomeTimer?: ReturnType<typeof setTimeout>;
   #turnTimer?: ReturnType<typeof setTimeout>;
+  #heartbeat?: ReturnType<typeof setInterval>;
   #attempts = 0;
   /** When to stop waiting for the server's first answer. */
   #giveUpAt = 0;
@@ -203,7 +206,8 @@ export class BridgeSession implements Bridge {
     const name = readName(input);
     if (!name) return;
     write("localStorage", NAME_KEY, name);
-    if (!this.#send({ type: "rename", name })) this.#renamed = true;
+    this.#send({ type: "rename", name });
+    this.#renamed = true;
     this.#set({ self: { ...this.#snapshot.self, name } });
   };
 
@@ -392,7 +396,8 @@ export class BridgeSession implements Bridge {
 
   #open(first: ClientMessage) {
     this.#closeSocket();
-    const socket = new WebSocket(websocketUrl("/ws"));
+    const secret = first.type === "join" || first.type === "resume" ? roomQuery(first) : "";
+    const socket = new WebSocket(websocketUrl("/ws", secret));
     this.#socket = socket;
     this.#welcomeTimer = setTimeout(() => this.#onSocketLost(first), WELCOME_TIMEOUT_MS);
     const greet = () => {
@@ -416,6 +421,7 @@ export class BridgeSession implements Bridge {
   #closeSocket() {
     clearTimeout(this.#retry);
     clearTimeout(this.#welcomeTimer);
+    clearInterval(this.#heartbeat);
     const socket = this.#socket;
     this.#socket = undefined;
     this.#welcomed = false;
@@ -516,6 +522,8 @@ export class BridgeSession implements Bridge {
 
   #onWelcome(message: Extract<ServerMessage, { type: "welcome" }>) {
     clearTimeout(this.#welcomeTimer);
+    clearInterval(this.#heartbeat);
+    this.#heartbeat = heartbeat(this.#socket!, message.heartbeatSeconds);
     const resumed = this.#token !== undefined;
     this.#welcomed = true;
     this.#attempts = 0;
@@ -526,8 +534,8 @@ export class BridgeSession implements Bridge {
     clearTimeout(this.#turnTimer);
     if (message.iceServers.some((server) => server.urls.some((url) => url.startsWith("turn"))))
       this.#turnTimer = setTimeout(() => this.#reconnectSocket(), TURN_REFRESH_MS);
+    // Also if it was sent before: a server on Cloudflare forgets a new name when it restarts.
     if (this.#renamed) this.#send({ type: "rename", name: this.#snapshot.self.name });
-    this.#renamed = false;
 
     // Before the members: who makes the offer depends on our id.
     this.#set({
@@ -557,6 +565,8 @@ export class BridgeSession implements Bridge {
     if (code === "peer-unavailable") return;
     if (code === "resume-failed") return this.#onForgotten();
     if (code === "expired") return this.#fail(ERRORS.expired);
+    // The session may well still be there: keep the token, and keep trying.
+    if (code === "overloaded" && this.#token) return;
     const { name } = this.#snapshot.phase;
     if (name === "creating" || name === "joining") return this.#fail(ERRORS[code]);
     // In a session the server closes the socket and we resume.
