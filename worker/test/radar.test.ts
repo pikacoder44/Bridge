@@ -97,8 +97,8 @@ it("is apart from sessions", async () => {
 });
 
 it("a presence socket outlives the entry deadline, a silent one does not", async () => {
-  LIMITS.enterWithin = 200;
   const a = await appear("A");
+  LIMITS.enterWithin = 200;
   const idle = await radar();
   expect(await idle.next()).toBeNull();
   await sleep(100);

@@ -206,7 +206,8 @@ export class BridgeSession implements Bridge {
     const name = readName(input);
     if (!name) return;
     write("localStorage", NAME_KEY, name);
-    if (!this.#send({ type: "rename", name })) this.#renamed = true;
+    this.#send({ type: "rename", name });
+    this.#renamed = true;
     this.#set({ self: { ...this.#snapshot.self, name } });
   };
 
@@ -533,8 +534,8 @@ export class BridgeSession implements Bridge {
     clearTimeout(this.#turnTimer);
     if (message.iceServers.some((server) => server.urls.some((url) => url.startsWith("turn"))))
       this.#turnTimer = setTimeout(() => this.#reconnectSocket(), TURN_REFRESH_MS);
+    // Also if it was sent before: a server on Cloudflare forgets a new name when it restarts.
     if (this.#renamed) this.#send({ type: "rename", name: this.#snapshot.self.name });
-    this.#renamed = false;
 
     // Before the members: who makes the offer depends on our id.
     this.#set({

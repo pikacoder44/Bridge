@@ -40,7 +40,7 @@ browser ─/ws?room=ABC─▶ Worker ──▶ Visitor object (one per address):
 | Six members, code survives | `#join` | six members at most |
 | `signal`, `from` set by the server, unread | `handle` | signals reach only the named member; relays every kind |
 | `peer-unavailable` | `handle` | signals reach only; a dropped socket |
-| `rename`, name rules | `handle`, `protocol.ts` | rename is validated; names are trimmed |
+| `rename`, name rules. A restart forgets a new name; the browser repeats it when it resumes | `handle`, `protocol.ts`, `web/lib/session.ts` | rename is validated; names are trimmed; web: repeats a new name |
 | `leave` | `handle` | leaving is final |
 | `resume`, token rotation | `#resume` | a dropped socket can resume; one of many |
 | Resume replaces an open socket | `#resume` | resuming replaces an open socket |

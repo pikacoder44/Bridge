@@ -51,7 +51,8 @@ time, with these differences:
 
 - **It is written to disk**, in Cloudflare's SQLite storage, because an object may leave memory at any
   time: member ids, device names, the pairing code, deadlines, and resume tokens as SHA-256. Handshake
-  messages are never stored. All of it is deleted when the session ends.
+  messages are never stored. All of it is deleted when the session ends. Only while the free plan's
+  daily limit is used up may that wait: until the alarm can run, or the room number is next used.
 - Cloudflare can restore an object's storage to any point of the last 30 days. Bridge never does, but
   whoever runs the account could.
 - **Addresses are not stored.** Limits are kept under an id computed from the address. It cannot be

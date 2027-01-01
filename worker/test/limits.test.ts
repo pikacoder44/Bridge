@@ -112,6 +112,17 @@ it("a code that is guessed at too often is replaced, whoever guesses", async () 
   await join(code);
 });
 
+it("guessing does not keep a code alive", async () => {
+  LIMITS.wrongGuesses = 1;
+  LIMITS.codeTtl = 3000;
+  const host = await create();
+  await sleep(1100);
+  await refusesJoin(host.code.slice(0, 3) + (host.code.endsWith("00000") ? "11111" : "00000"));
+  const { code, expiresInSeconds } = (await host.socket.expect("invite")).invite;
+  expect(code).not.toBe(host.code);
+  expect(expiresInSeconds).toBe(2);
+});
+
 it("the message budget is enforced", async () => {
   LIMITS.messages = { burst: 5, perSecond: 0 };
   const host = await create();

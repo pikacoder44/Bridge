@@ -238,6 +238,30 @@ describe("BridgeSession", () => {
     expect(socket().sent[0]).toEqual({ type: "resume", resumeToken: "t" });
   });
 
+  it("repeats a new name whenever it resumes, in case the server lost it", () => {
+    const names = () =>
+      socket()
+        .sent.filter((m) => m.type === "rename")
+        .map((m) => m.name);
+    const drop = () => {
+      socket().onclose!();
+      vi.advanceTimersByTime(1000);
+      socket().onopen!();
+      socket().receive(welcome("t"));
+    };
+    session.create();
+    socket().onopen!();
+    socket().receive(welcome("t"));
+    drop();
+    expect(names()).toEqual([]);
+    session.rename("Tablet");
+    expect(names()).toEqual(["Tablet"]);
+    for (let i = 0; i < 2; i++) {
+      drop();
+      expect(names()).toEqual(["Tablet"]);
+    }
+  });
+
   it("resumes with the latest token after the socket drops, and forgets it on leave", () => {
     session.create();
     socket().onopen!();

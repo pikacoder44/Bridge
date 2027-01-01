@@ -221,7 +221,9 @@ export class Room extends Hall<RoomSeat> {
     session.code.wrong += 1;
     this.#dirty = true;
     if (session.code.wrong < LIMITS.wrongGuesses) return;
-    this.#newCode(session);
+    // No later than the old one would have: guessing must not keep a forgotten code alive.
+    const { until } = session.code;
+    this.#newCode(session).until = until;
     this.#broadcast({ type: "invite", invite: invite(session) });
   }
 
@@ -271,8 +273,8 @@ export class Room extends Hall<RoomSeat> {
     let until = Date.now() + LIMITS.codeTtl;
     // An unjoined session dies with its code, so this also bounds how long renewing keeps it.
     if (!session.joined) until = Math.min(until, session.created + LIMITS.unjoinedLifetime);
-    session.code = { value, until, wrong: 0 };
     this.#dirty = true;
+    return (session.code = { value, until, wrong: 0 });
   }
 
   /** The socket closed without `leave`: keep the member for the grace period. */

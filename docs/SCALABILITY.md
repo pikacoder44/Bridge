@@ -7,7 +7,7 @@ size.
 ## On Cloudflare
 
 Each session is an object of its own, so sessions share nothing and there is no instance to outgrow.
-The limit is the free plan's daily allowance, about 3,400 pairings:
+The limit is the free plan's daily allowance, about 1,900 ordinary sessions if nobody abuses it:
 [PRODUCTION_DEPLOYMENT.md](PRODUCTION_DEPLOYMENT.md#free-limits). The rest of this page is about the
 Rust server.
 

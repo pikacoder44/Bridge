@@ -123,8 +123,11 @@ different for security:
   the socket, where a log could keep them. For a stranger nothing changes: 40 bits to guess. Someone who
   saw an earlier code of the same session, or such an address, has 25 bits left. So guesses are also
   counted for each code, whoever makes them, and after 100 the code is replaced: a chance of 1 in
-  335,000 for each code. Someone who knows the room number can use this to make a code change every few
-  minutes; the new one appears on the screen.
+  335,000 for each code. The new code expires when the old one would have, so guessing keeps no code
+  alive. A guess costs about 3 of the day's 100,000 row writes, so even all of them, spent on one known
+  room that always has a code, give about 1 in 900 a day. Whoever gets in is shown to the others, and
+  still needs their consent for each file. Someone who knows the room number can use this to make a code
+  change every few minutes; the new one appears on the screen.
 - **Resume tokens** are stored as SHA-256, so stored data cannot resume a session.
 - **Origin** is required, and compared as a whole.
 - **Logs.** Request logs are off. The Worker logs the kind of an error, never what a request held.
@@ -132,7 +135,9 @@ different for security:
 ### M6. The daily limit can be used up: open
 
 Everybody shares the 100,000 requests a day of the free plan. One person with a script can spend them,
-since refused requests count too, and then nobody can pair until midnight UTC. The visitor limits keep one
+since refused requests count too, and then nobody can pair until midnight UTC. That can take minutes,
+or about 5 hours from one address that keeps to every limit
+([how it counts](PRODUCTION_DEPLOYMENT.md#free-limits)). The visitor limits keep one
 visitor from taking the others' sessions, not from this. Open transfers go on, nothing leaks, and
 nothing is charged. Stopping it takes a rate limiting rule in front of the Worker, which needs a domain
 of your own on Cloudflare.
